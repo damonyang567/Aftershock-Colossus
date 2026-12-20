@@ -1,0 +1,333 @@
+#![no_std]
+#[panic_handler]
+fn halt(_: &core::panic::PanicInfo<'_>) -> ! {
+    core::arch::wasm32::unreachable()
+}
+// A negative result chooses the stock traversal. Minus one retries the
+// original integer walk when the combined debris buffer fills, while
+// minus two denotes a case that also requires the general JS path.
+// Compile as a single WebAssembly library. All arrays are local to one
+// physics worker and all live ranges are initialized on every call.
+const N: usize = 32768;
+const W: usize = 8192;
+const MASK: u32 = 8191;
+#[no_mangle]
+pub static mut INPUT: [[i32; 7]; N] = [[0; 7]; N];
+#[no_mangle]
+pub static mut DEBRIS: [[i32; 6]; N] = [[0; 6]; N];
+#[no_mangle]
+pub static mut OUT: [i32; N + 1] = [0; N + 1];
+#[no_mangle]
+pub static mut REACH: [f64; 64] = [0.; 64];
+#[no_mangle]
+pub static mut LOW: [i32; 7] = [0; 7];
+#[no_mangle]
+pub static mut HIGH: [i32; 7] = [0; 7];
+static mut SOURCE: [i16; N] = [0; N];
+static mut CELLS: [[u32; 3]; N] = [[0; 3]; N];
+static mut IDS: [u16; N] = [0; N];
+static mut ALT: [u16; N] = [0; N];
+static mut BIN: [[u16; W]; 7] = [[0; W]; 7];
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn compatible(a: usize, b: usize) -> i32;
+}
+#[inline(always)]
+fn noise(x: i32, y: i32, z: i32) -> f64 {
+    let mut a = (x as u32).wrapping_mul(1597334677)
+        ^ (y as u32).wrapping_mul(3812015801)
+        ^ (z as u32).wrapping_mul(2798796415);
+    a = (a ^ (a >> 16)).wrapping_mul(2246822519);
+    a = (a ^ (a >> 13)).wrapping_mul(3266489917);
+    (a ^ (a >> 16)) as f64 / 4294967296.
+}
+#[inline(always)]
+fn scar(x: f64, y: f64, z: f64, s: i32) -> f64 {
+    let (x, y, z) = (x as i32, y as i32, z as i32);
+    (noise((x >> 5).wrapping_add(s), y >> 5, z >> 5) - 0.5) * 0.57
+        + (noise((x >> 3).wrapping_add(s), y >> 3, z >> 3) - 0.5) * 0.31
+        + (noise(x >> 1, (y >> 1).wrapping_add(s), z >> 1) - 0.5) * 0.12
+}
+#[inline(always)]
+fn index(k: i16) -> usize {
+    if k < 0 {
+        (!k) as usize
+    } else {
+        k as usize
+    }
+}
+#[inline(always)]
+fn tag(a: i32, b: i32, off: i32, m: u32) -> u32 {
+    m | (((a - off) as u32) << 13) | ((b - off) as u32)
+}
+// Ordered, stable counting sort and face joins. The current axis's two
+// transverse directions are already encoded together with the material.
+unsafe fn pack(mut n: usize, stock: bool) -> usize {
+    let low = &*core::ptr::addr_of!(LOW);
+    let high = &*core::ptr::addr_of!(HIGH);
+    let labels = &mut *core::ptr::addr_of_mut!(SOURCE);
+    let g = &mut *core::ptr::addr_of_mut!(CELLS);
+    let bins = &mut *core::ptr::addr_of_mut!(BIN);
+    let mut ids = &mut *core::ptr::addr_of_mut!(IDS);
+    let mut dst = &mut *core::ptr::addr_of_mut!(ALT);
+    for i in 0..n {
+        ids[i] = i as u16
+    }
+    if n > 28 {
+        for j in [0usize, 2, 1] {
+            let digits: &[usize] = match j {
+                0 => &[0, 5, 2, 4, 1, 6],
+                1 => &[5, 2, 6],
+                _ => &[3, 0, 6],
+            };
+            for &k in digits {
+                bins[k][..(high[k] - low[k] + 1) as usize].fill(0);
+            }
+            let varied = low[6] != high[6];
+            if j == 0 {
+                for &[x, y, z] in &g[..n] {
+                    bins[0][((x >> 13) & MASK) as usize] += 1;
+                    bins[1][((y >> 13) & MASK) as usize] += 1;
+                    bins[2][((z >> 13) & MASK) as usize] += 1;
+                    bins[4][(y & MASK) as usize] += 1;
+                    bins[5][(z & MASK) as usize] += 1;
+                    if varied {
+                        bins[6][(((x >> 26) - low[6] as u32) & 63) as usize] += 1;
+                    }
+                }
+            } else {
+                let a = (j + 1) % 3;
+                for &id in &ids[..n] {
+                    let x = g[(id as usize) & (N - 1)][a];
+                    bins[a][((x >> 13) & MASK) as usize] += 1;
+                    bins[a + 3][(x & MASK) as usize] += 1;
+                    if varied {
+                        bins[6][(((x >> 26) - low[6] as u32) & 63) as usize] += 1;
+                    }
+                }
+            }
+            for &digit in digits {
+                let width = (high[digit] - low[digit] + 1) as usize;
+                if width <= 1 {
+                    continue;
+                }
+                let off = if digit == 6 { low[6] as u32 } else { 0 };
+                let shift = if digit == 6 {
+                    26
+                } else if digit < 3 {
+                    13
+                } else {
+                    0
+                };
+                let col = digit % 3;
+                let bin = &mut bins[digit];
+                let mut sum = 0;
+                for q in &mut bin[..width] {
+                    let m = *q;
+                    *q = sum;
+                    sum += m
+                }
+                for &id in &ids[..n] {
+                    let v = ((g[(id as usize) & (N - 1)][col] >> shift) & MASK) - off;
+                    let ix = &mut bin[(v as usize) & (W - 1)];
+                    dst[(*ix as usize) & (N - 1)] = id;
+                    *ix += 1;
+                }
+                core::mem::swap(&mut ids, &mut dst);
+            }
+            let (u, v) = ((j + 1) % 3, (j + 2) % 3);
+            let mut kept = 0;
+            let mut prior = N;
+            for p in 0..n {
+                let id = ids[p] as usize;
+                if prior != N
+                    && (g[prior][j] & MASK) == ((g[id][j] >> 13) & MASK)
+                    && g[prior][u] == g[id][u]
+                    && g[prior][v] == g[id][v]
+                {
+                    let a = index(labels[prior]);
+                    let b = index(labels[id]);
+                    if a == b || stock || compatible(a, b) != 0 {
+                        labels[prior] = !(a as i16);
+                        g[prior][j] = (g[prior][j] & !MASK) | (g[id][j] & MASK);
+                        continue;
+                    }
+                }
+                prior = id;
+                ids[kept] = id as u16;
+                kept += 1;
+            }
+            n = kept;
+        }
+    }
+    let input = &mut *core::ptr::addr_of_mut!(INPUT);
+    for p in 0..n {
+        let id = ids[p] as usize;
+        let s = labels[id];
+        let r = &mut input[p];
+        r[6] = s as i32;
+        if s < 0 {
+            for j in 0..3 {
+                let w = g[id][j];
+                r[j] = ((w >> 13) & MASK) as i32 + low[j];
+                r[j + 3] = (w & MASK) as i32 + low[j];
+            }
+        }
+    }
+    n
+}
+#[no_mangle]
+pub unsafe extern "C" fn cut(len: usize, x: f64, y: f64, z: f64, seed: i32, simple: i32) -> f64 {
+    let input = &*core::ptr::addr_of!(INPUT);
+    let reach = &*core::ptr::addr_of!(REACH);
+    let low = &*core::ptr::addr_of!(LOW);
+    let rows = &mut *core::ptr::addr_of_mut!(CELLS);
+    let labels = &mut *core::ptr::addr_of_mut!(SOURCE);
+    let deleted = &mut *core::ptr::addr_of_mut!(DEBRIS);
+    let out = &mut *core::ptr::addr_of_mut!(OUT);
+    let mut work = [[0i32; 6]; 64];
+    let mut cells = 0.;
+    let mut nk = 0;
+    let mut nc = 0;
+    for i in 0..len {
+        let a = input[i];
+        let mat = a[6] as usize;
+        let material = (mat as u32) << 26;
+        let [mut l, mut b, mut u, mut r, mut t, mut v] = [a[0], a[1], a[2], a[3], a[4], a[5]];
+        let mut split = false;
+        let mut ptr = 0;
+        let mut whole = false;
+        let r0 = reach[mat];
+        let rough = 39f64.min(r0 * 0.295);
+        let band = rough * 0.5;
+        let outside = (r0 + band) * (r0 + band);
+        let inside = (r0 - band) * (r0 - band);
+        let step = if r0 < 50. {
+            2
+        } else if r0 < 110. {
+            3
+        } else if r0 < 244. {
+            4
+        } else {
+            6
+        };
+        loop {
+            let dx = if x < l as f64 {
+                l as f64 - x
+            } else if x > r as f64 {
+                x - r as f64
+            } else {
+                0.
+            };
+            let dy = if y < b as f64 {
+                b as f64 - y
+            } else if y > t as f64 {
+                y - t as f64
+            } else {
+                0.
+            };
+            let dz = if z < u as f64 {
+                u as f64 - z
+            } else if z > v as f64 {
+                z - v as f64
+            } else {
+                0.
+            };
+            let distance = dx * dx + dy * dy + dz * dz;
+            let mut remove = false;
+            if mat != 1
+                && (if split {
+                    distance <= outside
+                } else {
+                    distance < outside
+                })
+            {
+                let (w, h, d) = (r - l, t - b, v - u);
+                let (hw, hh, hd) = (w as f64 * 0.5, h as f64 * 0.5, d as f64 * 0.5);
+                let (cx, cy, cz) = (l as f64 + hw, b as f64 + hh, u as f64 + hd);
+                let (xx, yy, zz) = ((cx - x).abs(), (cy - y).abs(), (cz - z).abs());
+                if (xx + hw) * (xx + hw) + (yy + hh) * (yy + hh) + (zz + hd) * (zz + hd) < inside {
+                    remove = true
+                } else {
+                    let axis = if w >= h && w >= d {
+                        0
+                    } else if h >= d {
+                        1
+                    } else {
+                        2
+                    };
+                    let (n, start) = match axis {
+                        0 => (w, l),
+                        1 => (h, b),
+                        _ => (d, u),
+                    };
+                    if n > step {
+                        let centre = start as f64 + n as f64 * 0.5;
+                        // Round ties toward positive infinity, including negative positions.
+                        // Snapping with integers avoids a second floating-point rounding.
+                        let at = if n >= step * 4 {
+                            (start + ((n + step) >> 1)).div_euclid(step) * step
+                        } else {
+                            start + ((n + 1) >> 1)
+                        };
+                        if (at == 0 && centre < 0.) || ptr >= 64 {
+                            return -2.;
+                        }
+                        match axis {
+                            0 => {
+                                work[ptr] = [at, b, u, r, t, v];
+                                r = at;
+                            }
+                            1 => {
+                                work[ptr] = [l, at, u, r, t, v];
+                                t = at;
+                            }
+                            _ => {
+                                work[ptr] = [l, b, at, r, t, v];
+                                v = at;
+                            }
+                        }
+                        ptr += 1;
+                        split = true;
+                        continue;
+                    }
+                    let effective = r0 + rough * scar(cx, cy, cz, seed);
+                    remove = xx * xx + yy * yy + zz * zz < effective * effective;
+                }
+            }
+            if remove {
+                cells += (r - l) as f64 * (t - b) as f64 * (v - u) as f64;
+                if split {
+                    if nc == N {
+                        return -1.;
+                    }
+                    deleted[nc] = [l, b, u, r, t, v];
+                    nc += 1
+                } else {
+                    whole = true
+                }
+            } else {
+                if nk == N {
+                    return -2.;
+                }
+                rows[nk] = [
+                    tag(l, r, low[0], material),
+                    tag(b, t, low[1], material),
+                    tag(u, v, low[2], material),
+                ];
+                labels[nk] = if split { !(i as i16) } else { i as i16 };
+                nk += 1;
+            }
+            if ptr == 0 {
+                break;
+            }
+            ptr -= 1;
+            [l, b, u, r, t, v] = work[ptr];
+        }
+        out[i] = if whole { -1 } else { (nc * 6) as i32 };
+    }
+    if cells > 0. {
+        out[N] = pack(nk, simple != 0) as i32;
+    }
+    cells
+}

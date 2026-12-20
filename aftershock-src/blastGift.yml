@@ -1,0 +1,8 @@
+demolitionGift:
+  per: player
+  private: true
+  blastGift: {}
+  giftMail:
+    done: true
+  giftProbe:
+    done: true

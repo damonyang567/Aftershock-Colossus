@@ -1,0 +1,79 @@
+#shiftDeck{display:none}
+#cityChart{display:none;pointer-events:none;position:fixed;right:16px;top:70px;width:124px;padding:9px 10px 8px;z-index:7;border:1px solid #fff2;border-radius:10px;background:linear-gradient(155deg,#151a21f2,#13171de8);box-shadow:0 8px 32px #12151a42;color:#f5f2ed;font:600 12px/1.3 "Microsoft YaHei UI",system-ui,sans-serif}
+.can-shift #cityChart{display:block;box-sizing:content-box}
+#streetStatus:not([hidden]){display:flex;align-items:baseline;justify-content:space-between;border-top:1px solid #ffffff1f;margin-top:6px;padding-top:5px;font-size:10.5px;color:#c0c8d3;font-variant-numeric:tabular-nums}
+#streetStatus b{font-size:11px;color:#fff2d7}
+#streetStatus.busy b#localFlee{color:#ffad65}
+.chartHeader{display:flex;align-items:center;gap:5px;white-space:nowrap}
+#districtName{font-size:11.5px;letter-spacing:0}
+#districtId{color:#ffb372;font:700 13px Consolas,monospace}
+.chartHeader small{margin-left:auto;color:#ced7de;font:600 10px Consolas,monospace}
+#cityChart #districtDiagram{display:block;position:static;width:124px;height:108px;margin:6px 0 5px}
+#districtData{text-align:center;font-size:10.5px;white-space:nowrap;font-variant-numeric:tabular-nums;color:#e9e5e1}
+@media(max-height:560px),(max-width:760px){.can-shift #cityChart{display:none}}
+.can-shift #shiftDeck{display:flex}
+#shiftDeck{position:fixed;bottom:21px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);z-index:21;align-items:center;gap:20px;white-space:nowrap;padding:12px 18px;background:linear-gradient(105deg,#231e1df2,#10151aec);backdrop-filter:blur(13px);border:1px solid #ffffff2b;border-radius:10px;box-shadow:0 8px 34px #0006;font:13px/1.5 "Microsoft YaHei UI",system-ui,sans-serif;color:#fff5e8}
+#shiftDeck svg{width:34px;color:#ff9c57}
+#shiftDeck small{display:block;color:#c3c4c2;font-size:11px}
+#shiftDeck .shift-mode,#shiftActions,.readouts{display:flex;align-items:center;gap:10px}
+#shiftDeck .shift-mode strong{font-size:16px;font-weight:700;letter-spacing:.09em}
+#shiftDeck .shift-mode small{font:600 10px/1.5 Consolas,monospace;letter-spacing:.08em}
+#shiftDeck .shift-mode b,#shiftDeck .guide b{color:#ffb56c}
+#shiftDeck .readouts{font-variant-numeric:tabular-nums;text-align:center;gap:16px;padding-left:17px;border-left:1px solid #fff2}
+#shiftDeck .readouts b{font-size:16px;line-height:1.3}
+#shiftDeck .readouts div{min-width:37px}
+#shiftDeck .guide{line-height:1.86}
+#shiftDeck button{position:relative;border:1px solid #ffffff26;font:600 13px/1.4 "Microsoft YaHei UI",system-ui,sans-serif;cursor:pointer;color:#f5f3ee;background:#ffffff09;border-radius:6px;height:39px;padding:0 14px}
+#shiftDeck button:hover{filter:brightness(1.16);box-shadow:0 0 0 1px #ffb87888}
+#shiftDeck #shiftBtn{border-color:#ffad60;color:#24150d;background:linear-gradient(108deg,#ffc572,#ff9054);font-weight:700}
+#shiftDeck #shiftBtn:disabled{cursor:wait;background:#433026;color:#ffd496;box-shadow:none}
+.in-birth #shiftDeck #shiftBtn:after{position:absolute;left:0;bottom:0;background:#ffad60;width:var(--progress);content:'';height:3px}
+#shiftDeck kbd{font:700 11px/16px Consolas,monospace;color:inherit;border:1px solid #ffffff40;border-radius:4px;padding:1px 4px}
+#shiftDeck #shiftBtn kbd{border-color:#0004;padding:2px 6px}
+#shiftDeck button kbd{margin-right:3px}
+.in-birth #shiftDeck #streetColossus{min-width:78px}
+#shiftDeck #streetColossus[aria-pressed=true],#shiftDeck #portraitColossus[aria-pressed=true]{background:#4b3424;color:#ffcc99;border-color:#ffad60}
+@media(max-width:1050px){#shiftDeck #streetColossus{padding:0 8px}}
+@media(max-width:520px){#shiftDeck #streetColossus kbd{display:none}#shiftDeck #streetColossus{padding:0 6px}}
+@media(max-width:375px){#shiftDeck .shift-mode{display:none}}
+body:not(.in-giant) .giant-only,.is-eye .third-only,.in-giant .human-only,.in-giant #gearToggle,
+.in-giant #btnMode,.in-giant #btnCampaign,.in-giant #btnZombies,.in-giant #btnView,
+.in-giant #actionsMenu .act-group:first-child,.in-giant .hud-bottom,.in-giant #crosshair,
+.can-shift #hint,.bare-hands #crosshair,.bare-hands .hud-bottom,
+.in-birth .guide,.in-birth .readouts{display:none!important}
+.can-shift:not(.bare-hands):not(.in-giant) .hud-bottom{bottom:107px}
+.can-shift .brand span{color:#ffab62}
+.can-shift .bar,.can-shift .stats{background:#13171cea}
+.in-giant .stat.opt{display:none}
+@media(max-width:970px){#shiftDeck{gap:11px;padding:9px 11px;bottom:12px}#shiftDeck .readouts{display:none}#shiftDeck button{padding:0 9px}.can-shift .stat.opt,.can-shift .brand span{display:none}}
+@media(max-width:760px){#shiftDeck .guide{display:none}.can-shift .stats,.can-shift #btnCampaign,.can-shift #btnZombies,.can-shift #btnNight{display:none}.can-shift .bar{max-width:95vw;flex-wrap:wrap}}
+@media(max-width:430px){#shiftDeck svg{display:none}#shiftDeck .shift-mode small{display:none}#shiftActions{gap:5px}#shiftDeck button kbd{padding:1px 3px}}
+.in-birth #portraitColossus{display:none!important}
+#shiftDeck #birthEye{border-color:#f4b4747d;color:#ffcc96;background:#cf783110}
+#shiftDeck #birthEye:disabled,#shiftDeck #quietGiant:disabled{opacity:.58}
+#shiftDeck #quietGiant[hidden]{display:none}
+#shiftDeck #quietGiant{background:#428d8b21;color:#b0e3d8;border-color:#91cdc955}
+@media(max-width:1008px){.can-shift:not(.in-giant) #shiftDeck:has(#quietGiant:not([hidden])) .guide{display:none}}
+@media(max-width:731px){.can-shift:not(.in-giant) #shiftDeck:has(#quietGiant:not([hidden])) .shift-mode{display:none}}
+@media(max-width:553px){.can-shift:not(.in-giant) #shiftDeck:has(#quietGiant:not([hidden])) #shiftActions{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+ .can-shift:not(.in-giant) #shiftDeck:has(#quietGiant:not([hidden])) button{height:33px}}
+#shiftDeck #viewColossus[aria-pressed=true]{color:#ffcc99;border-color:#ffc17e6b}
+@media(max-width:860px){.can-shift:not(.in-giant) #shiftDeck .guide{display:none}}
+@media(max-width:570px){.can-shift:not(.in-giant) #shiftDeck .shift-mode{display:none}}
+@media(max-width:420px){.can-shift:not(.in-giant) #shiftActions button{padding:0 6px}.can-shift:not(.in-giant) #shiftDeck kbd{display:none}}
+@media(max-width:1090px){.in-giant #shiftDeck .readouts{display:none}.in-giant #shiftDeck{gap:12px}}
+@media(max-width:870px){.in-giant #shiftDeck .guide{display:none}}
+@media(max-width:610px){.in-giant #shiftDeck #portraitColossus kbd{display:none}.in-giant #shiftDeck .shift-mode{display:none}}
+@media(max-width:430px){.in-giant #shiftDeck button{padding:0 6px}.in-giant #shiftDeck{padding:7px}}
+@media(max-width:360px){.in-giant #shiftDeck button kbd{display:none}}
+#shiftDeck #rumbleBtn{background:linear-gradient(115deg,#552f22,#3b2722);border-color:#f495595e;color:#ffcfaa}
+#shiftDeck #rumbleBtn b{font:700 11px Consolas,monospace;padding-left:5px;margin-left:4px;border-left:1px solid #ffd3ae50}
+#shiftDeck #rumbleBtn[aria-pressed=true]{background:linear-gradient(115deg,#9e3828,#712619);color:#fff1d9;border-color:#ff9b60}
+#shiftDeck #formationBtn[aria-pressed=true]{background:#4b3424;color:#ffcc99;border-color:#ffad60}
+#shiftDeck #formationBtn[hidden],.in-birth #shiftDeck #rumbleBtn{display:none}
+@media(max-width:1310px){.in-giant #shiftDeck{gap:12px;padding:10px 12px}.in-giant #shiftActions{gap:6px}.in-giant #shiftActions button{padding:0 9px}}
+@media(max-width:1160px){.in-giant #shiftDeck .readouts{display:none}}
+@media(max-width:1000px){.in-giant #shiftDeck .guide{display:none}}
+@media(max-width:790px){.in-giant #shiftDeck .shift-mode{display:none}}
+@media(max-width:660px){.in-giant #shiftDeck #shiftActions{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.in-giant #shiftDeck #shiftActions button{height:33px;padding:0 7px}}
+@media(max-width:386px){.in-giant #shiftDeck #shiftActions button{font-size:12px;padding:0 5px}.in-giant #shiftActions button kbd{display:none}}

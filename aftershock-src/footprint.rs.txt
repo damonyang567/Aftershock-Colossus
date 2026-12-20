@@ -1,0 +1,156 @@
+// Rebuild with Rust 1.100 and the wasm32-unknown-unknown target.
+// rustc footprint.rs.txt --crate-name footprint --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -o footprint.wasm
+// Base64-encode footprint.wasm as code in footprintCode.js.
+// All dimensions below are in eighths of one lattice unit. Both forms
+// of a packed span are exactly representable at that precision.
+// The direct-address table and its links remain available to JS for
+// immediate reads, edits extending past the page, and rare growth.
+#![no_std]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo)->!{core::arch::wasm32::unreachable()}
+
+const RUNS:usize=65536;
+const COLUMNS:usize=256*512*4;
+const STRIDE:usize=6;
+// Fresh streets use ~1.05m rows. Reserve 12.5% for fresh cuts to
+// keep the direct table through a complete city and the next reset.
+const CAP:usize=1179648;
+const PAGE:usize=128*224*72;
+#[no_mangle] pub static mut TAILS:[i32;PAGE]=[0;PAGE];
+#[no_mangle] pub static mut REFS:[i32;STRIDE*(CAP+1)]=[0;STRIDE*(CAP+1)];
+#[no_mangle] pub static mut RAW:[u32;4*RUNS]=[0;4*RUNS];
+#[no_mangle] pub static mut LIGHT:[u32;COLUMNS*2]=[0;COLUMNS*2];
+#[no_mangle] pub static mut META:[i32;12]=[0;12];
+static mut UNION:[u32;COLUMNS]=[0;COLUMNS];
+static mut CELL:[[i16;6];RUNS]=[[0;6];RUNS];
+#[link(wasm_import_module="env")]
+extern "C" {fn retire(q:i32);}
+
+#[inline(always)]
+fn decode(a:u32,b:u32,c:u32)->[i32;6] {
+    if b<1073741824 {
+        let x=(a&524287) as i32-262144;
+        let y=(b&131071) as i32-65536;
+        let z=(c&524287) as i32-262144;
+        [x,y,z,x+(a>>19) as i32+1,y+(b>>17) as i32+1,z+(c>>19) as i32+1]
+    }else{
+        let lo=|k:u32|((k&65535) as i32-32768)*8;
+        let hi=|k:u32|((k>>16) as i32-32768)*8;
+        [lo(a),lo(b),lo(c),hi(a),hi(b),hi(c)]
+    }
+}
+
+#[inline(always)]
+unsafe fn mark(a:[i32;6],north:bool,used:&mut usize) {
+    let (w,h,v,lo,hi)=if north {(320,320,608,256,511)}else{(240,160,128,0,255)};
+    let x0=0.max(128+a[0].div_euclid(w));
+    let x1=255.min(128+(a[3]-1).div_euclid(w));
+    let z0=lo.max(v+a[2].div_euclid(w));
+    let z1=hi.min(v+(a[5]-1).div_euclid(w));
+    let y0=0.max(a[1].div_euclid(h));
+    let y1=127.min((a[4]-1).div_euclid(h));
+    if x1<x0 || y1<y0 || z1<z0 {return;}
+    let p=y0>>5;let q=y1>>5;
+    let left=!0u32<<(y0&31);let right=!0u32>>(31-(y1&31));
+    for z in z0..=z1 {
+        for j in p..=q {
+            let bits=(if j==p {left}else{!0u32}) & (if j==q {right}else{!0u32});
+            let mut slot=(z*1024+x0*4+j) as usize;
+            let stop=(z*1024+x1*4+j) as usize;
+            while slot<=stop {
+                if UNION[slot]==0 {LIGHT[*used]=slot as u32;*used+=2;}
+                UNION[slot]|=bits;
+                slot+=4;
+            }
+        }
+    }
+}
+
+// Prepare without changing any persistent list, light or player state.
+// A caller can safely fall back if an edit crosses the direct page.
+#[no_mangle]
+pub unsafe extern "C" fn prepare(n:usize)->usize {
+    let mut min=[i32::MAX;3];let mut max=[i32::MIN;3];
+    let mut lamp=-1;
+    let mut weight=22i64*64;
+    let mut volume=0usize;
+    let mut used=0usize;
+    for i in 0..n.min(RUNS) {
+        let k=i*4;
+        let a=decode(RAW[k],RAW[k+1],RAW[k+2]);
+        let m=RAW[k+3]&127;
+        let mut size=1usize;
+        for j in 0..3 {
+            let lo=a[j].div_euclid(640);let hi=(a[j+3]-1).div_euclid(640);
+            min[j]=min[j].min(lo);max[j]=max[j].max(hi);
+            CELL[i][j]=lo as i16;CELL[i][j+3]=hi as i16;
+            size*=(hi+1-lo).max(0) as usize;
+        }
+        volume=volume.saturating_add(size);
+        if m==10||m==47||m>=64 {continue;}
+        if matches!(m,18|50|52|53) {
+            let x=(a[3]-a[0]) as i64;let y=(a[4]-a[1]) as i64;let z=(a[5]-a[2]) as i64;
+            let w=x*y+x*z+y*z;
+            if w>weight {weight=w;lamp=k as i32;}
+        }
+        if a[4]<=104 || m==42 || m==14 || (m==58 && a[4]-a[1]<112) {continue;}
+        if a[5]> -30720 {mark(a,false,&mut used);}
+        if a[2]< -30720 {mark(a,true,&mut used);}
+    }
+    for j in (0..used).step_by(2) {
+        let slot=LIGHT[j] as usize;LIGHT[j+1]=UNION[slot];UNION[slot]=0;
+    }
+    for j in 0..3 {META[j]=min[j];META[3+j]=max[j];}
+    META[6]=used as i32;META[7]=lamp;
+    volume.min(CAP+1)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn add(id:i32,n:usize,mut end:usize,mut free:usize,mut count:i32){
+    let mut prev=0usize;
+    let mut first=0usize;
+    for i in 0..n.min(RUNS) {
+        let [x,y,z,a,b,c]=CELL[i].map(|v|v as i32);
+        for v in y..=b {for w in z..=c {for u in x..=a {
+            let q=(u+64+(w+160)*128+(v+4)*28672) as usize;
+            let at=if free>0 {let k=free;free=REFS[k+2] as usize;k}else{end+=STRIDE;end-STRIDE};
+            let tail=TAILS[q];
+            if tail<0 {retire(q as i32);}
+            let tail=tail.unsigned_abs() as usize;
+            TAILS[q]=at as i32;
+            if tail!=0 {REFS[tail+5]=at as i32;}else{count+=1;}
+            if prev!=0 {REFS[prev+2]=at as i32;}else{first=at;}
+            REFS[at]=id;REFS[at+1]=i as i32;REFS[at+3]=q as i32;
+            REFS[at+4]=tail as i32;REFS[at+5]=0;
+            prev=at;
+        }}}
+    }
+    if prev!=0 {REFS[prev+2]=0;}
+    META[8]=first as i32;META[9]=end as i32;META[10]=free as i32;META[11]=count;
+}
+
+// An edit removes occurrences in insertion order, swapping the last
+// occurrence in each metre into its place. Equal-distance rays rely
+// on that exact order. Reuse links without moving their patch chains.
+#[no_mangle]
+pub unsafe extern "C" fn remove(mut i:usize,mut free:usize,mut count:i32){
+    while i!=0 {
+        let q=REFS[i+3] as usize;
+        let tail=TAILS[q];
+        if tail<0 {retire(q as i32);}
+        let mut tail=tail.unsigned_abs() as usize;
+        let end=REFS[tail+4] as usize;
+        if end!=0 {REFS[end+5]=0;}
+        if tail==i {tail=end;}
+        else{
+            let older=REFS[i+4] as usize;let newer=REFS[i+5] as usize;
+            REFS[tail+4]=older as i32;REFS[tail+5]=newer as i32;
+            if older!=0 {REFS[older+5]=tail as i32;}
+            if newer!=0 {REFS[newer+4]=tail as i32;tail=end;}
+        }
+        if tail==0 {count-=1;}
+        TAILS[q]=tail as i32;
+        let next=REFS[i+2] as usize;REFS[i+2]=free as i32;free=i;i=next;
+    }
+    META[10]=free as i32;META[11]=count;
+}

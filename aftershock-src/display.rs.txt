@@ -1,0 +1,157 @@
+// Rebuild here with Rust 1.100 and the wasm32-unknown-unknown target.
+// rustc display.rs.txt --crate-name display --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -C link-arg=-zstack-size=65536 -o display.wasm
+// Base64-encode display.wasm into the code constant in displayCode.js.
+// The display owns this fixed memory. No simulation or replay data is
+// transferred to it. The code has no imports, allocator or memory growth.
+// Only scalar locals and fixed arrays are used, without recursion. Reserve
+// one 64 KiB stack page instead of the 1 MiB linker default.
+
+const CAP: usize = 65536;
+#[no_mangle] pub static mut SOURCE:[u32;3*CAP]=[0;3*CAP];
+#[no_mangle] pub static mut PREVIOUS:[u32;3*CAP]=[0;3*CAP];
+// The field as the last display had it, whether each grain lay still
+// there, and what sweep() found.
+#[no_mangle] pub static mut BEFORE:[u32;3*CAP]=[0;3*CAP];
+#[no_mangle] pub static mut RESTS:[u8;CAP]=[0;CAP];
+#[no_mangle] pub static mut FOUND:[u32;CAP]=[0;CAP];
+
+#[inline(always)]
+fn rounded(v:f64)->u32 {
+    // The JS path adds .5 and truncates only above .5. For a negative
+    // wrapped spin or a value one ULP below .5, round ties toward +inf.
+    let i=if v>=0.5 {(v+0.5) as i32}
+        else {let k=v.floor();(k+((v-k>=0.5) as i32 as f64)) as i32};
+    i as u32
+}
+#[inline(always)]
+fn moved<const MODE:u32>(a:i32,d:i32,t:f64,scale:i32)->u32 {
+    // Packed distances are integers with |d| <= 2048. At one or
+    // two thirds every result is at least 1/6 from a rounding tie.
+    // Binary eighths of a byte have exact arithmetic here too.
+    if MODE==1 {(a+(d*scale+1).div_euclid(3)) as u32}
+    else if MODE==2 {(a+((d*scale+128)>>8)) as u32}
+    else {rounded(a as f64+d as f64*t)}
+}
+#[inline(always)]
+unsafe fn update<const MODE:u32>(i:usize,t:f64,scale:i32,a:*const u32,b:*mut u32){
+    let u=*a.add(i);let v=*b.add(i);let l=*a.add(i+1);let m=*b.add(i+1);
+    if u==v && l==m {return;}
+    let f=*a.add(i+2);
+    if ((f ^ *b.add(i+2)) & 0x7fffffff)!=0 || ((l^m)&0xff0000)!=0 {return;}
+    let x=(u&65535) as i32;let z=(u>>16) as i32;let y=(l&65535) as i32;
+    let dx=(v&65535) as i32-x;
+    let dz=(v>>16) as i32-z;
+    let dy=(m&65535) as i32-y;
+    if dx.abs().max(dz.abs()).max(dy.abs())>2048 || dx*dx+dy*dy+dz*dz>4194304 {return;}
+    let r=(l>>24) as i32;
+    let diff=(((m>>24) as i32-r+128)&255)-128;
+    *b.add(i)=moved::<MODE>(x,dx,t,scale) | (moved::<MODE>(z,dz,t,scale)<<16);
+    *b.add(i+1)=moved::<MODE>(y,dy,t,scale) | (m&0xff0000) | (moved::<MODE>(r,diff,t,scale)<<24);
+    if (f>>31)==0 {*b.add(i+2)&=0x7fffffff;}
+}
+
+#[inline(always)]
+unsafe fn interpolate<const MODE:u32>(n:usize,t:f64,scale:i32){
+    let b=(&raw mut SOURCE).cast::<u32>();
+    let a=(&raw const PREVIOUS).cast::<u32>();
+    for j in 0..n {update::<MODE>(3*j,t,scale,a,b);}
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mix(n:usize,t:f64){
+    let n=n.min(CAP);
+    if t==1.0/3.0 || t==2.0/3.0 {interpolate::<1>(n,t,(t*3.0) as i32);}
+    else if t*256.0==(t*256.0).floor() && t>=0.0 && t<=1.0 {interpolate::<2>(n,t,(t*256.0) as i32);}
+    else {interpolate::<0>(n,t,0);}
+}
+
+// Lists grains requiring a membership change. Below 'known', an existing
+// non-resting grain already moves, so report it only on its second still
+// display. A sparse visit or a fresh layout passes zero. The top bit marks
+// a match with the last position, which must be updated on all changes.
+#[no_mangle]
+pub unsafe extern "C" fn sweep(at:usize,end:usize,known:usize)->usize {
+    let a=(&raw const SOURCE).cast::<u32>();
+    let b=(&raw mut BEFORE).cast::<u32>();
+    let rests=(&raw const RESTS).cast::<u8>();
+    let found=(&raw mut FOUND).cast::<u32>();
+    let mut n=0;
+    for i in at..end.min(CAP) {
+        let (p,q)=(a.add(3*i),b.add(3*i));
+        let same=((*p ^ *q)|(*p.add(1) ^ *q.add(1))|(*p.add(2) ^ *q.add(2)))==0;
+        if !same {
+            *q=*p;*q.add(1)=*p.add(1);*q.add(2)=*p.add(2);
+            if i<known && *rests.add(i)==0 {continue;}
+        } else if *rests.add(i)!=0 || (i<known && *p.add(2)&0x80000000==0) {continue;}
+        *found.add(n)=i as u32|((same as u32)<<31);n+=1;
+    }
+    n
+}
+
+// The same arrays the display uses to count and place moving grains.
+// Shared views replace the corresponding JS allocations. No draws or
+// positions may be dropped here: the player also walks on these rows.
+#[no_mangle] pub static mut MOVING:[u32;CAP]=[0;CAP];
+#[no_mangle] pub static mut SEAT:[u32;CAP]=[0;CAP];
+#[no_mangle] pub static mut ROWS:[u32;6*CAP]=[0;6*CAP];
+#[no_mangle] pub static mut PLOT:[u8;256]=[0;256];
+#[no_mangle] pub static mut LIVE:[u32;256]=[0;256];
+#[no_mangle] pub static mut STIR:[u32;256]=[0;256];
+#[no_mangle] pub static mut NEXT:[u32;256]=[0;256];
+#[inline(always)]
+fn area(word:u32)->usize {(((word>>12)&15)|((word>>24)&240)) as usize}
+
+#[no_mangle]
+pub unsafe extern "C" fn tally(active:usize) {
+    let source=(&raw const SOURCE).cast::<u32>();
+    let moving=(&raw const MOVING).cast::<u32>();
+    let plot=(&raw const PLOT).cast::<u8>();
+    let stir=(&raw mut STIR).cast::<u32>();
+    let live=(&raw mut LIVE).cast::<u32>();
+    for j in 0..active.min(CAP) {
+        let i=(*moving.add(j) as usize)&(CAP-1);
+        let k=area(*source.add(i*3));
+        *stir.add(k)+=1;
+        *live.add(*plot.add(k) as usize)+=1;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn scatter(active:usize) {
+    let source=(&raw const SOURCE).cast::<u32>();
+    let moving=(&raw const MOVING).cast::<u32>();
+    let plot=(&raw const PLOT).cast::<u8>();
+    let next=(&raw mut NEXT).cast::<u32>();
+    let seat=(&raw mut SEAT).cast::<u32>();
+    let rows=(&raw mut ROWS).cast::<u32>();
+    for j in 0..active.min(CAP) {
+        let i=(*moving.add(j) as usize)&(CAP-1);
+        let row=source.add(i*3);
+        let slot=next.add(*plot.add(area(*row)) as usize);
+        let p=(*slot as usize)&(2*CAP-1);
+        *slot+=1;
+        let d=rows.add(p*3);
+        *d=*row;*d.add(1)=*row.add(1);*d.add(2)=*row.add(2);
+        *seat.add(i)=p as u32;
+    }
+}
+
+// Read in the same reverse order as stop(), which swaps with the tail.
+// Changed positions still enter the comparison history, even if a grain
+// continues moving and stays in place in the moving list.
+#[no_mangle]
+pub unsafe extern "C" fn arrivals(active:usize)->usize {
+    let source=(&raw const SOURCE).cast::<u32>();
+    let moving=(&raw const MOVING).cast::<u32>();
+    let before=(&raw mut BEFORE).cast::<u32>();
+    let found=(&raw mut FOUND).cast::<u32>();
+    let mut n=0;
+    for j in (0..active.min(CAP)).rev() {
+        let i=(*moving.add(j) as usize)&(CAP-1);
+        let (p,q)=(source.add(3*i),before.add(3*i));
+        if *p.add(2)>>31!=0 && ((*p ^ *q)|(*p.add(1) ^ *q.add(1))|(*p.add(2) ^ *q.add(2)))==0 {
+            *found.add(n)=i as u32;n+=1;
+        } else {*q=*p;*q.add(1)=*p.add(1);*q.add(2)=*p.add(2);}
+    }
+    n
+}

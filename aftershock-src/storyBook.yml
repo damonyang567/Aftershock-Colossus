@@ -1,0 +1,4 @@
+deadAirProgress:
+  per: player
+  private: true
+  storyBook: {}

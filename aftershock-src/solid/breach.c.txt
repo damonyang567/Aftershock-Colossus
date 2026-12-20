@@ -1,0 +1,444 @@
+// Exact, scratch-only implementation of the resolved fracture walk.
+// Build with zig cc -target wasm32-freestanding -O3 -ffp-contract=off
+// -nostdlib -fno-builtin -Wl,--no-entry -Wl,--strip-all -Wl,--export-dynamic.
+// Never enable contraction or fast-math: a moved tooth changes support.
+typedef unsigned U;
+typedef int I;
+typedef struct { I a[7]; U code; } Span;
+typedef struct { double b[6]; U src; } Box;
+#define N 65536u
+#define CHANGED 65536u
+#define TAG 8388608u
+#define SHEET 16777216u
+#define BRICK 33554432u
+#define WIDE 67108864u
+#define LINED 134217728u
+#define INDEX 65535u
+#define NEG(k) (131072u<<(k))
+#define EX __attribute__((visibility("default")))
+__attribute__((import_module("env"), import_name("compatible")))
+extern I compatible(U,U);
+EX Span stock[N/2], retain[N], eject[N];
+EX double reach[128];
+EX U order[N], shed[N], sizes[2];
+static U spare[N], head[2*N], links[N], dest[N];
+static unsigned char seen[N];
+static U nk,ne;
+static I failed;
+static inline double lo(double a,double b){return __builtin_wasm_min_f64(a,b);}
+static inline double hi(double a,double b){return __builtin_wasm_max_f64(a,b);}
+static inline double absd(double a){return __builtin_fabs(a);}
+static inline double sq(double a){return a*a;}
+static inline double fl(double a){return __builtin_floor(a);}
+static inline double roundJS(double x){
+ double l=fl(x),k=(x-l>=.5)?l+1:l;
+ return k==0?__builtin_copysign(0.,x):k;
+}
+static inline double noise(U x,U y,U z){
+ U a=x*1597334677u^y*3812015801u^z*2798796415u;
+ a=(a^(a>>16))*2246822519u;a=(a^(a>>13))*3266489917u;
+ return (a^(a>>16))*(1./4294967296.);
+}
+static inline double curve(double t){return t*t*(3.-2.*t);}
+static inline double pore(double x,double y,U seed){
+ double i=fl(x),j=fl(y),u=curve(x-i),v=curve(y-j);
+ U a=(U)(I)i,b=(U)(I)j;
+ double p=noise(a,b,seed),q=noise(a+1,b,seed);
+ double r=noise(a,b+1,seed),s=noise(a+1,b+1,seed);
+ return (1.-v)*(p+(q-p)*u)+v*(r+(s-r)*u)-.5;
+}
+static inline void grain(double *out,double x,double y,double z,double period,double amp,U seed){
+ double step=1./period;x*=step;y*=step;z*=step;
+ I i=(I)fl(x),j=(I)fl(y),k=(I)fl(z);
+ x-=i;y-=j;z-=k;
+ double f=curve(x),g=curve(y),h=curve(z);
+ double a=noise(seed+i,j,k),b=noise(seed+i+1,j,k),c=noise(seed+i,j+1,k),d=noise(seed+i+1,j+1,k);
+ double e=noise(seed+i,j,k+1),l=noise(seed+i+1,j,k+1),m=noise(seed+i,j+1,k+1),n=noise(seed+i+1,j+1,k+1);
+ double A=a+(b-a)*f,B=c+(d-c)*f,C=e+(l-e)*f,D=m+(n-m)*f;
+ double p=A+(B-A)*g,q=C+(D-C)*g;
+ double r=(b-a)*(1.-g)+(d-c)*g,s=(l-e)*(1.-g)+(n-m)*g,t=6.*amp*step;
+ out[0]-=t*x*(1.-x)*(r+(s-r)*h);
+ out[1]-=t*y*(1.-y)*((B-A)*(1.-h)+(D-C)*h);
+ out[2]-=t*z*(1.-z)*(q-p);
+ out[3]+=amp*(p+(q-p)*h-.5);
+}
+static inline void save(const Box *b,int cut){
+ U j=cut?ne:nk;if(j>=N){failed=1;return;}
+ Span *p=cut?eject+j:retain+j;
+ if(cut)ne++;else nk++;
+ U s=b->src;
+ for(U k=0;k<6;k++){
+  double d=b->b[k];p->a[k]=(I)(d*8.);
+  if(d==0&&__builtin_signbit(d))s|=NEG(k);
+ }
+ p->a[6]=stock[s&INDEX].a[6];p->code=s;
+}
+static inline void stripe(Box *q,U s,double a,double b,double c,int positive){
+ if(b>a){q->b[s]=a;q->b[s+3]=b;save(q,positive);}
+ if(b<c){q->b[s]=b;q->b[s+3]=c;save(q,!positive);}
+}
+static double split(const Box *p,double inside,U seed,const double *g,double pitch,double tooth,double texture){
+ const double *a=p->b;
+ double w=a[3]-a[0],h=a[4]-a[1],d=a[5]-a[2];
+ double x=absd(g[0]),y=absd(g[1]),z=absd(g[2]);
+ double r=(x*w+y*h+z*d)*.5+texture*1.2;
+ if(inside>=r){save(p,1);return w*h*d;}
+ if(inside<=-r){save(p,0);return 0.;}
+ U s=x>=y&&x>=z?0:y>=z?1:2;
+ if(absd(g[s])<.001){
+  save(p,inside>0.);return inside>0.?w*h*d:0.;
+ }
+ U u=(s+1)%3,v=(s+2)%3;
+ double inv=1./g[s],base=(a[s]+a[s+3])*.5;
+ int positive=inv>0;
+ double F=base+inside*inv,du=g[u]*inv,dv=g[v]*inv;
+ double centerU=(a[u]+a[u+3])*.5,centerV=(a[v]+a[v+3])*.5;
+ double fine=1./hi(1.5,pitch*3.23),coarse=1./hi(4.5,pitch*6.713);
+ double l=a[s],H=a[s+3],top=a[v+3],end=a[u+3],removed=0;
+ U oldK=nk,oldE=ne;
+ Box piece;piece.src=p->src|CHANGED;
+ for(double low=a[u];low<end;){
+  double high=lo(end,(fl(low/pitch)+1.)*pitch),cx=(low+high)*.5;
+  double start=F-du*(cx-centerU),k=a[v],prev=l,at=k;
+  piece.b[u]=low;piece.b[u+3]=high;
+  while(k<top){
+   double next=lo(top,(fl(k/pitch)+1.)*pitch),cy=(k+next)*.5;
+   double f=start-dv*(cy-centerV),t=f;
+   if(f>=l-texture*2.&&f<H+texture*2.){
+    double f0=pore(cx*coarse,cy*coarse,seed);
+    double f1=pore(cx*fine,cy*fine,seed+149);
+    double grit=noise((U)(I)fl(cx*8.),(U)(I)fl(cy*8.),seed+321)-.5;
+    t+=inv*texture*(1.12*f0+.687*f1+.29*grit);
+   }
+   double raw=roundJS(t/tooth)*tooth;
+   double edge=hi(l,lo(H,raw));
+   if(edge==0){
+    if(H==0&&__builtin_signbit(H))edge=-0.;
+    if(l==0&&!__builtin_signbit(l))edge=0.;
+   }
+   if(k>a[v]&&edge!=prev){
+    piece.b[v]=at;piece.b[v+3]=k;
+    stripe(&piece,s,l,prev,H,positive);
+    removed+=(positive?prev-l:H-prev)*(high-low)*(k-at);at=k;
+   }
+   prev=edge;k=next;
+  }
+  piece.b[v]=at;piece.b[v+3]=top;
+  stripe(&piece,s,l,prev,H,positive);
+  removed+=(positive?prev-l:H-prev)*(high-low)*(top-at);
+  low=high;
+ }
+ if(!removed){nk=oldK;save(p,0);}
+ else if(removed==w*h*d){ne=oldE;save(p,1);}
+ return removed;
+}
+
+// The same face can carry different paint or belong to a different
+// original pane. Comparisons of uncommon tags stay with their JS owner.
+static inline int compatibleFaces(const Span *a,const Span *b,U k,U u,U v){
+ if(a->a[k+3]!=b->a[k]||a->a[u]!=b->a[u]||a->a[u+3]!=b->a[u+3]||
+    a->a[v]!=b->a[v]||a->a[v+3]!=b->a[v+3]||a->a[6]!=b->a[6])return 0;
+ if(!((a->code|b->code)&TAG))return 1;
+ U i=a->code&(INDEX|SHEET|BRICK),j=b->code&(INDEX|SHEET|BRICK);
+ return i==j||compatible(i,j);
+}
+static inline void stretch(Span *a,const Span *b,U k){
+ U end=k+3,flag=NEG(end);
+ a->a[end]=b->a[end];
+ a->code=(a->code&~flag)|(b->code&flag)|CHANGED;
+}
+static inline void clear(U *q,U n){for(U i=0;i<n;i++)q[i]=0;}
+// Stable counting sort. If a large piece spans a whole district, the
+// ordinary compressor remains available before any stocks are written.
+static U *digit(U *ids,U size,U k){
+ I low=retain[ids[0]].a[k],high=low;
+ for(U j=1;j<size;j++){
+  I x=retain[ids[j]].a[k];if(x<low)low=x;if(x>high)high=x;
+ }
+ if(low==high)return ids;
+ U width=(U)(high-low)+1;if(width>2*N){failed=1;return ids;}
+ clear(head,width);
+ for(U j=0;j<size;j++)head[retain[ids[j]].a[k]-low]++;
+ U sum=0;
+ for(U j=0;j<width;j++){U t=head[j];head[j]=sum;sum+=t;}
+ U *out=(ids==order)?spare:order;
+ for(U j=0;j<size;j++){U i=ids[j];out[head[retain[i].a[k]-low]++]=i;}
+ return out;
+}
+static void compact(void){
+ U *src=order;
+ for(U i=0;i<nk;i++)src[i]=i;
+ if(nk<=28)return;
+ const U keys[]={0,5,2,4,1,6,3,0,6,5,2,6};
+ const U axis[]={0,2,1};U next=0;
+ for(U p=0;p<3;p++){
+  U k=axis[p],u=(k+1)%3,v=(k+2)%3;
+  while(next<6+p*3){src=digit(src,nk,keys[next++]);if(failed)return;}
+  U kept=1;
+  Span *last=&retain[src[0]];
+  for(U j=1;j<nk;j++){
+   U h=src[j];Span *a=&retain[h];
+   if(compatibleFaces(last,a,k,u,v))stretch(last,a,k);
+   else {src[kept++]=h;last=a;}
+  }
+  nk=kept;
+ }
+ if(src!=order)for(U j=0;j<nk;j++)order[j]=src[j];
+}
+// Detached spans keep their traversal order. Fold only a chain of
+// compatible faces. A link that points backward must not be overwritten.
+static void combine(void){
+ U *src=shed;
+ for(U i=0;i<ne;i++)src[i]=i;
+ if(ne<=160)return;
+ const U axis[]={0,2,1};
+ for(U p=0;p<3;p++){
+  U k=axis[p],u=(k+1)%3,v=(k+2)%3,M=128;while(M<2*ne)M*=2;
+  clear(head,M);
+  for(U j=ne;j>0;){
+   U i=--j;const I *a=eject[src[i]].a;
+   U h=a[u]*19349663u^a[u+3]*78466907u^a[v]*83492791u^a[v+3]*87119917u^a[6]*92388731u;
+   U l=h^(a[k]*73856093u),r=h^(a[k+3]*73856093u);
+   U t=(l^(l>>13))&(M-1);
+   dest[i]=(r^(r>>13))&(M-1);
+   links[i]=head[t];head[t]=i+1;seen[i]=0;
+  }
+  U joined=0;
+  for(U i=0;i<ne;i++){
+   Span *a=eject+src[i];
+   U q=head[dest[i]];dest[i]=0;
+   for(;q;q=links[q-1]){
+    if(!seen[q-1]&&compatibleFaces(a,eject+src[q-1],k,u,v)){
+     dest[i]=q;seen[q-1]=1;joined++;break;
+    }
+   }
+  }
+  if(!joined)continue;
+  U left=0,*out=src==shed?spare:shed;
+  for(U i=0;i<ne;i++)if(!seen[i]){
+   U id=src[i],q=dest[i];
+   if(q){
+    while(dest[q-1])q=dest[q-1];
+    stretch(eject+id,eject+src[q-1],k);
+   }
+   out[left++]=id;
+  }
+  src=out;ne=left;
+ }
+ if(src!=shed)for(U j=0;j<ne;j++)shed[j]=src[j];
+}
+static inline double closest(const double *a,double x,double y,double z){
+ double dx=hi(hi(a[0]-x,x-a[3]),0.);
+ double dy=hi(hi(a[1]-y,y-a[4]),0.);
+ double dz=hi(hi(a[2]-z,z-a[5]),0.);
+ return dx*dx+dy*dy+dz*dz;
+}
+static inline void copy(Box *out,const Box *in){
+ for(U k=0;k<6;k++)out->b[k]=in->b[k];
+ out->src=in->src;
+}
+// Open only the part of the wall reached by the pulse. Head joints
+// on the next bed start half a brick further along the original sheet.
+// A second impact on a fragment keeps that sheet and its corner tags.
+static double bonded(Box *row,double x,double y,double z,double R,U seed,U detail,U meta){
+ int wide=(meta&WIDE)!=0;U p=wide?0:2,q=wide?2:0;
+ double c=wide?x:z,k=wide?z:x,outer=R*1.336+13.;
+ double box[6],*b=row->b;
+ box[p]=fl((c-outer)/18.)*18.;box[p+3]=__builtin_ceil((c+outer)/18.)*18.;
+ box[q]=fl((k-outer)/9.)*9.;box[q+3]=__builtin_ceil((k+outer)/9.)*9.;
+ box[1]=fl((y-outer)/6.)*6.;box[4]=__builtin_ceil((y+outer)/6.)*6.;
+ for(U j=0;j<3;j++)if(b[j]>=box[j+3]||b[j+3]<=box[j]){save(row,0);return 0.;}
+ row->src|=SHEET|TAG|CHANGED;
+ Box side;
+ for(U j=0;j<3;j++){
+  if(b[j]<box[j]){copy(&side,row);side.b[j+3]=box[j];b[j]=box[j];save(&side,0);}
+  if(b[j+3]>box[j+3]){copy(&side,row);side.b[j]=box[j+3];b[j+3]=box[j+3];save(&side,0);}
+ }
+ Box m;m.src=(row->src&INDEX)|BRICK|CHANGED|TAG;
+ double cells=0.;
+ double pitch=(R<53.?.5:R<110.?.875:R<180.?1.375:2.25)*detail;
+ double tooth=R<90.?.125:R<180.?.25:.5;
+ for(I j=(I)fl(b[1]/6.);j*6<b[4];j++){
+  double h0=hi(b[1],j*6.),h1=lo(b[4],j*6.+6.),offset=(j&1)*9.;
+  // Math.floor(-0) leaves the first course numbered -0. Preserve
+  // the original bit on its lower edge when casting to an integer.
+  if(j==0&&b[1]==0)h0=b[1];
+  double hy=(h1+h0)*.5-y;
+  m.b[1]=h0;m.b[4]=h1;
+  for(I i=(I)fl((b[p]-offset)/18.);i*18.+offset<b[p+3];i++){
+   double u0=hi(b[p],i*18.+offset),u1=lo(b[p+3],i*18.+offset+18.);
+   double dc=(u1+u0)*.5-c;
+   double stress=(noise((i>>1)+seed,j>>3,31)-.5)*.46+(noise(i+seed,j>>1,79)-.5)*.233;
+   double common=R*(1.015+stress);
+   m.b[p]=u0;m.b[p+3]=u1;
+   for(I w=(I)fl(b[q]/9.);w*9.<b[q+3];w++){
+    double l=hi(b[q],w*9.),r=lo(b[q+3],w*9.+9.),dw=(l+r)*.5-k;
+    if(w==0&&b[q]==0)l=b[q];
+    m.b[q]=l;m.b[q+3]=r;
+    double limit=common+(noise(i+seed,j,w)-.5)*lo(21.,.32*R);
+    double d2=dc*dc+hy*hy+dw*dw,blemish=noise(i+seed,j,w*127+61);
+    if(blemish<.81&&d2>sq(limit-14.)&&d2<sq(limit+14.)){
+     double t=__builtin_sqrt(d2),scale=1./hi(.01,t),g[3];
+     g[p]=dc*scale+(noise(i+seed,j,w+73)-.5)*.77;
+     g[1]=hy*scale+(noise(i+seed,j,w+97)-.5)*.73;
+     g[q]=dw*scale+(noise(i+seed,j,w+101)-.5)*.91;
+     cells+=split(&m,limit-t,seed+j*93+i*137+w,g,pitch,tooth,1.27+.847*blemish);
+    }else if(d2<limit*limit){
+     save(&m,1);
+     cells+=(m.b[3]-m.b[0])*(h1-h0)*(m.b[5]-m.b[2]);
+    }else save(&m,0);
+    if(failed)return -1.;
+   }
+  }
+ }
+ return cells;
+}
+EX double walk(U count,double x,double y,double z,U seed,U drill,U detail){
+ nk=ne=0;failed=0;
+ double cells=0;
+ if(count>N/2||!detail||detail>2)return -1.;
+ Box stack[64],part;
+ for(U id=0;id<count;id++){
+  Span *row=stock+id;U m=row->a[6];
+  part.src=row->code&(INDEX|TAG);
+  double *a=part.b;
+  for(U j=0;j<6;j++)a[j]=(row->code&NEG(j))?-0.:row->a[j]*.125;
+  if(m==1){save(&part,0);continue;}
+  double R=reach[m];
+  int masonry=m==7||m==25||m==26;
+  if(!drill&&masonry&&R>=22.){
+   if(closest(a,x,y,z)<sq(R*1.36+14.))cells+=bonded(&part,x,y,z,R,seed,detail,row->code);
+   else save(&part,0);
+   if(failed)return -1.;
+   continue;
+  }
+  double rough=drill?lo(1.2,R*.14):lo(39.,R*.295);
+  double band=rough*.678+lo(R*.04,1.97),out=sq(R+band),inner=sq(R-band);
+  if(closest(a,x,y,z)>=out){save(&part,0);continue;}
+  if(masonry&&!(row->code&LINED))part.src|=TAG|SHEET|CHANGED;
+  double step=(drill&&R<22.?1.:R<50.?2.:R<110.?3.:R<244.?4.:6.)*detail;
+  double pitch=(R<21.?.375:R<47.?.625:R<95.?1.125:R<187.?1.75:R<269.?2.25:3.25)*detail;
+  double tooth=R<48.?.125:R<100.?.25:R<200.?.5:1.;
+  double chip=drill?.367:lo(R*.038,1.97);
+  U ptr=0;
+  for(;;){
+   if(closest(a,x,y,z)>out)save(&part,0);
+   else{
+    double w=a[3]-a[0],h=a[4]-a[1],d=a[5]-a[2];
+    double cx=a[0]+w*.5,cy=a[1]+h*.5,cz=a[2]+d*.5;
+    double X=cx-x,Y=cy-y,Z=cz-z;
+    if(sq(absd(X)+w*.5)+sq(absd(Y)+h*.5)+sq(absd(Z)+d*.5)<inner){
+     save(&part,1);cells+=w*h*d;
+    }else{
+     U axis=w>=h&&w>=d?0:h>=d?1:2;double n=axis==0?w:axis==1?h:d;
+     if(n<=step*2.4){
+      double dist=__builtin_sqrt(X*X+Y*Y+Z*Z);
+      double inv=1./hi(dist,.001);
+      double g[]={X*inv,Y*inv,Z*inv,R-dist};
+      grain(g,cx,cy,cz,hi(9.,rough*2.7),rough*.95,seed);
+      grain(g,cx,cy,cz,hi(5.,rough*1.1),rough*.40,seed+155);
+      cells+=split(&part,g[3],seed,g,pitch,tooth,chip);
+     }else{
+      double sn=n>=step*4.?step:1.,at=roundJS((a[axis]+n*.5)/sn)*sn;
+      if(at<=a[axis]||at>=a[axis+3])at=a[axis]+hi(.125,fl(n*4.)*.125);
+      if(ptr>=64)return -1.;
+      part.src|=CHANGED;copy(stack+ptr,&part);stack[ptr++].b[axis]=at;
+      a[axis+3]=at;continue;
+     }
+    }
+   }
+   if(failed)return -1.;
+   if(!ptr)break;
+   copy(&part,&stack[--ptr]);
+  }
+ }
+ if(failed)return -1.;
+ if(cells>0.){compact();if(failed)return -1.;combine();}
+ sizes[0]=nk;sizes[1]=ne;return cells;
+}
+
+// The fracture has been read out before this separate query. Reuse its
+// two largest scratch slabs for six interval tables and their offsets.
+// Exact face contact, including the gap rule, decides the result. The
+// interval tables never determine traversal order or alter a voxel.
+typedef unsigned Word __attribute__((may_alias));
+static inline U binAt(I x,U span,U bins){
+ U k=(U)x*bins/span;return k>=bins?bins-1:k;
+}
+static inline I highI(I a,I b){return a>b?a:b;}
+static inline I lowI(I a,I b){return a<b?a:b;}
+static inline int paired(const I *a,const I *b,I gap){
+ U joint=0;
+ for(U k=0;k<3;k++){
+  I d=lowI(a[k+3],b[k+3])-highI(a[k],b[k]);
+  if(d < -gap)return 0;
+  if(d<=0&&++joint>1)return 0;
+ }
+ return 1;
+}
+EX U groups(U n,I gap){
+ if(!n||n>N/2||gap<0||gap>8192)return 0;
+ U bins=n<=320?32:n<=1200?64:n<=10400?128:64;
+ U words=(n+31)/32,blocks=(words+31)/32,stride=words+blocks;
+ U len=stride*bins,size=len*6;
+ if(size+stride>8*N)return 0;
+ Word *bits=(Word *)(void *)retain,*idx=(Word *)(void *)eject;
+ I lower[3]={8388608,8388608,8388608},upper[3]={-8388608,-8388608,-8388608};
+ for(U i=0;i<n;i++)for(U k=0;k<3;k++){
+  lower[k]=lowI(lower[k],stock[i].a[k]);
+  upper[k]=highI(upper[k],stock[i].a[k+3]);
+ }
+ for(U j=0;j<size;j++)bits[j]=0;
+ for(U i=0;i<n;i++){
+  U w=i>>5,b=words+(w>>5),mark=1u<<(i&31),block=1u<<(w&31);
+  for(U k=0;k<3;k++){
+   U span=upper[k]-lower[k]+gap;
+   if(span>16000000||!span)return 0;
+   U dest=2*k*len;
+   U l=binAt(stock[i].a[k]-lower[k],span,bins),r=binAt(stock[i].a[k+3]+gap-lower[k],span,bins);
+   U low=dest+l*stride,high=dest+2*len-(r+1)*stride;
+   bits[low+w]|=mark;bits[low+b]|=block;
+   bits[high+w]|=mark;bits[high+b]|=block;
+   idx[6*i+2*k]=dest+r*stride;idx[6*i+2*k+1]=dest+2*len-(l+1)*stride;
+  }
+ }
+ for(U k=0;k<size;k+=len){
+  for(U j=k+stride;j<k+len;j++)bits[j]|=bits[j-stride];
+ }
+ U *open=bits+size,*live=open+words;
+ for(U k=0;k<stride;k++)open[k]=~0u;
+ open[words-1]>>=(-n)&31;live[blocks-1]>>=(-words)&31;
+ U count=0,left=n,first=0,last=blocks;
+ for(U seed=0;seed<n;seed++){
+  U w=seed>>5,bit=1u<<(seed&31);
+  if(!(open[w]&bit))continue;
+  U c=count++;order[seed]=c;
+  if(!(open[w]&=~bit))live[w>>5]&=~(1u<<(w&31));
+  if(!--left)return count;
+  U top=1;shed[0]=seed;
+  while(top){
+   U id=shed[--top];const I *a=stock[id].a;
+   Word *lookup=idx+6*id;
+   U x=lookup[0],X=lookup[1],y=lookup[2],Y=lookup[3],z=lookup[4],Z=lookup[5];
+   while(!live[first])first++;
+   while(!live[last-1])last--;
+   for(U j=first;j<last;j++){
+    U m=words+j;
+    U mask=live[j]&bits[x+m]&bits[X+m]&bits[y+m]&bits[Y+m]&bits[z+m]&bits[Z+m];
+    while(mask){
+     U word=(j<<5)+__builtin_ctz(mask);mask&=mask-1;
+     U f=open[word]&bits[x+word]&bits[X+word]&bits[y+word]&bits[Y+word]&bits[z+word]&bits[Z+word];
+     while(f){
+      U b=__builtin_ctz(f),i=(word<<5)+b;f&=f-1;
+      if(!paired(a,stock[i].a,gap))continue;
+      order[i]=c;shed[top++]=i;
+      if(!--left)return count;
+      open[word]&=~(1u<<b);
+     }
+     if(!open[word])live[j]&=~(1u<<(word&31));
+    }
+   }
+  }
+ }
+ return count;
+}

@@ -1,0 +1,1017 @@
+// Canonical, ordered face contacts for the worker. All coordinates and
+// intermediate results remain IEEE binary64. No relaxed SIMD operations.
+// Build with Rust 1.100.0, wasm32-unknown-unknown target installed.
+// cp contactSweep.rs.txt contact.rs
+// rustc contact.rs --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -C target-feature=+simd128 -o contact.wasm
+// python3 -c 'import base64; print("export const encoded="+chr(34)+base64.b64encode(open("contact.wasm","rb").read()).decode()+chr(34)+";")' > contactCode.js
+//
+// The caller supplies complete consecutive body and shape rows. Body ranges
+// partition [0, n). The 24576-shape and 4096-body caps are checked before
+// packing. The only import is apply, which reads at most 256 contact rows
+// and gives the sweep the real wake-up decision of the original solver.
+// No active sweep is re-entered. All scratch storage belongs to one worker.
+#![allow(non_snake_case, static_mut_refs)]
+#![no_std]
+use core as std;
+use core::arch::wasm32::{f64x2_extract_lane, f64x2_floor, f64x2_splat, f64x2_sqrt, unreachable};
+#[panic_handler]
+fn panic(_: &std::panic::PanicInfo<'_>) -> ! {
+    unreachable()
+}
+#[inline(always)]
+fn sqrt(x: f64) -> f64 {
+    f64x2_extract_lane::<0>(f64x2_sqrt(f64x2_splat(x)))
+}
+#[inline(always)]
+fn floor(x: f64) -> f64 {
+    f64x2_extract_lane::<0>(f64x2_floor(f64x2_splat(x)))
+}
+const CAP: usize = 24576;
+const MAX_BODIES: usize = 4096;
+type V = [f64; 3];
+type M = [f64; 9];
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Body {
+    r: M,
+    p: V,
+    old: M,
+    o: V,
+    start: u32,
+    end: u32,
+    group: u32,
+    root: u32,
+    flags: u32,
+    pad: u32,
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Shape {
+    q: V,
+    h: V,
+    body: u32,
+    seat: u32,
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Box3 {
+    p: V,
+    o: V,
+    x: f64,
+    X: f64,
+    y: f64,
+    Y: f64,
+    z: f64,
+    Z: f64,
+    fast: u32,
+    rank: u32,
+}
+#[derive(Copy, Clone)]
+pub struct Entry {
+    i: u32,
+    j: u32,
+    k: u32,
+    l: u32,
+    index: u32,
+}
+#[no_mangle]
+pub static mut BODIES: [Body; MAX_BODIES] = unsafe { std::mem::zeroed() };
+#[no_mangle]
+pub static mut SHAPES: [Shape; CAP] = unsafe { std::mem::zeroed() };
+#[no_mangle]
+pub static mut BOXES: [Box3; CAP] = unsafe { std::mem::zeroed() };
+static mut STRIPS: [f64; CAP / 64] = [0.; CAP / 64];
+static mut ROWS: [Entry; CAP] = unsafe { std::mem::zeroed() };
+static mut ORDER: [usize; CAP] = [0; CAP];
+static mut BINS: [usize; 32768] = [0; 32768];
+static mut BITS: [u64; 769 * CAP / 64] = [0; 769 * CAP / 64];
+const PLATE: u32 = 1;
+const SLEEP: u32 = 2;
+const TRACK: u32 = 4;
+#[inline(always)]
+unsafe fn body(i: usize) -> &'static Body {
+    BODIES.get_unchecked(i)
+}
+#[inline(always)]
+unsafe fn shape(i: usize) -> &'static Shape {
+    SHAPES.get_unchecked(i)
+}
+#[inline(always)]
+unsafe fn bbox(i: usize) -> &'static Box3 {
+    BOXES.get_unchecked(i)
+}
+#[inline(always)]
+fn dot(a: &M, i: usize, b: &M, j: usize) -> f64 {
+    a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2]
+}
+#[inline(always)]
+fn dotv(a: &M, i: usize, v: &V) -> f64 {
+    a[i] * v[0] + a[i + 1] * v[1] + a[i + 2] * v[2]
+}
+#[inline(always)]
+fn min(a: f64, b: f64) -> f64 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+#[inline(always)]
+fn max(a: f64, b: f64) -> f64 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+#[inline(always)]
+fn shortest(a: V) -> f64 {
+    min(a[0], min(a[1], a[2]))
+}
+#[inline(always)]
+fn distance(a: V, b: V) -> f64 {
+    max(
+        (a[0] - b[0]).abs(),
+        max((a[1] - b[1]).abs(), (a[2] - b[2]).abs()),
+    )
+}
+#[inline(always)]
+fn diff(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+#[inline(always)]
+fn sign(x: f64) -> f64 {
+    if x < 0. {
+        -1.
+    } else {
+        1.
+    }
+}
+#[inline(always)]
+fn transform(q: V, r: &M, p: V) -> V {
+    [
+        p[0] + r[0] * q[0] + r[3] * q[1] + r[6] * q[2],
+        p[1] + r[1] * q[0] + r[4] * q[1] + r[7] * q[2],
+        p[2] + r[2] * q[0] + r[5] * q[1] + r[8] * q[2],
+    ]
+}
+#[inline(always)]
+fn extent(h: V, r: &M) -> V {
+    [
+        r[0].abs() * h[0] + r[3].abs() * h[1] + r[6].abs() * h[2],
+        r[1].abs() * h[0] + r[4].abs() * h[1] + r[7].abs() * h[2],
+        r[2].abs() * h[0] + r[5].abs() * h[1] + r[8].abs() * h[2],
+    ]
+}
+#[inline(always)]
+fn pose(b: &Body, a: &Shape) -> Box3 {
+    let p = transform(a.q, &b.r, b.p);
+    let r = extent(a.h, &b.r);
+    let mut v = Box3 {
+        p,
+        o: p,
+        x: p[0] - r[0],
+        X: p[0] + r[0],
+        y: p[1] - r[1],
+        Y: p[1] + r[1],
+        z: p[2] - r[2],
+        Z: p[2] + r[2],
+        fast: 0,
+        rank: 0,
+    };
+    if b.flags & TRACK != 0 {
+        v.o = transform(a.q, &b.old, b.o);
+        if distance(v.o, p) > 0.61 * shortest(a.h) {
+            let k = extent(a.h, &b.old);
+            v.fast = 1;
+            v.x = min(v.x, v.o[0] - k[0]);
+            v.X = max(v.X, v.o[0] + k[0]);
+            v.y = min(v.y, v.o[1] - k[1]);
+            v.Y = max(v.Y, v.o[1] + k[1]);
+            v.z = min(v.z, v.o[2] - k[2]);
+            v.Z = max(v.Z, v.o[2] + k[2]);
+        }
+    }
+    v
+}
+// A hot sweep can feed several thousand contacts in a single quantum.
+// Deliver buffered contacts before any potentially waking pair and resume
+// only after reading back the sleeping partner's real response.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Contact {
+    a: u32,
+    b: u32,
+    p: V,
+    n: V,
+    d: f64,
+    patch: f64,
+    thick: f64,
+}
+const BATCH: usize = 256;
+#[no_mangle]
+pub static mut BUFFER: [Contact; BATCH] = unsafe { std::mem::zeroed() };
+static mut USED: usize = 0;
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn apply(n: usize, check: usize) -> i32;
+}
+#[inline(always)]
+unsafe fn flush(check: usize) -> bool {
+    let n = USED;
+    USED = 0;
+    apply(n, check) != 0
+}
+#[inline(always)]
+unsafe fn emit(a: usize, b: usize, p: V, n: V, d: f64, fast: bool, patch: f64, thick: f64) {
+    *BUFFER.get_unchecked_mut(USED) = Contact {
+        a: shape(a).body | ((fast as u32) << 31),
+        b: shape(b).body,
+        p,
+        n,
+        d,
+        patch,
+        thick,
+    };
+    USED += 1;
+}
+type Polygon = [V; 12];
+#[inline(always)]
+fn clip(p: &Polygon, q: &mut Polygon, n: usize, axis: usize, s: f64, bound: f64) -> usize {
+    let mut j = 0;
+    if n == 0 {
+        return 0;
+    }
+    let mut prev = p[n - 1];
+    let mut u = s * prev[axis] - bound;
+    for i in 0..n {
+        let v = s * p[i][axis] - bound;
+        if (u > 0.) != (v > 0.) {
+            let f = u / (u - v);
+            q[j] = [
+                prev[0] + f * (p[i][0] - prev[0]),
+                prev[1] + f * (p[i][1] - prev[1]),
+                prev[2] + f * (p[i][2] - prev[2]),
+            ];
+            j += 1;
+        }
+        if v <= 0. {
+            q[j] = p[i];
+            j += 1;
+        }
+        prev = p[i];
+        u = v;
+    }
+    j
+}
+#[inline(never)]
+unsafe fn face(a: usize, b: usize, i: usize, s: f64, swap: bool, fast: bool) -> bool {
+    let A = shape(a);
+    let B = shape(b);
+    let left = body(A.body as usize);
+    let right = body(B.body as usize);
+    let r = &left.r;
+    let l = &right.r;
+    let k = 3 * i;
+    let nx = r[k] * s;
+    let ny = r[k + 1] * s;
+    let nz = r[k + 2] * s;
+    let j = (i + 1) % 3;
+    let h = (i + 2) % 3;
+    let u = 3 * j;
+    let v = 3 * h;
+    let hx = A.h[j];
+    let hy = A.h[h];
+    let hz = A.h[i];
+    let mut axis = 0;
+    let mut best = -1.;
+    let mut side = 1.;
+    for p in 0..3 {
+        let t = p * 3;
+        let c = nx * l[t] + ny * l[t + 1] + nz * l[t + 2];
+        if c.abs() > best {
+            best = c.abs();
+            side = if c < 0. { 1. } else { -1. };
+            axis = t;
+        }
+    }
+    let depth = B.h[axis / 3] * side;
+    let P = bbox(a).p;
+    let Q = bbox(b).p;
+    let x = Q[0] - P[0] + depth * l[axis];
+    let y = Q[1] - P[1] + depth * l[axis + 1];
+    let z = Q[2] - P[2] + depth * l[axis + 2];
+    let aa = (axis + 3) % 9;
+    let bb = (axis + 6) % 9;
+    let mut src = [[0.; 3]; 12];
+    let mut dst = [[0.; 3]; 12];
+    for t in 0..4 {
+        let a = if t == 1 || t == 2 {
+            B.h[aa / 3]
+        } else {
+            -B.h[aa / 3]
+        };
+        let b = if t < 2 { -B.h[bb / 3] } else { B.h[bb / 3] };
+        let dx = x + a * l[aa] + b * l[bb];
+        let dy = y + a * l[aa + 1] + b * l[bb + 1];
+        let dz = z + a * l[aa + 2] + b * l[bb + 2];
+        src[t] = [
+            dx * r[u] + dy * r[u + 1] + dz * r[u + 2],
+            dx * r[v] + dy * r[v + 1] + dz * r[v + 2],
+            dx * nx + dy * ny + dz * nz,
+        ];
+    }
+    let mut n = clip(&src, &mut dst, 4, 0, 1., hx);
+    n = clip(&dst, &mut src, n, 0, -1., hx);
+    n = clip(&src, &mut dst, n, 1, 1., hy);
+    n = clip(&dst, &mut src, n, 1, -1., hy);
+    if fast {
+        n = clip(&src, &mut dst, n, 2, 1., hz);
+        for k in 0..n {
+            src[k] = [dst[k][0], dst[k][1], min(hz, dst[k][2])];
+        }
+    }
+    let sign = if swap { 1. } else { -1. };
+    let mut first = 12;
+    let mut next = 12;
+    let mut third = 12;
+    let mut fourth = 12;
+    let mut low = hz + 0.0001;
+    let mut far = 0.;
+    let mut area = 0.;
+    let mut opposite = 0.;
+    for k in 0..n {
+        if src[k][2] < low {
+            low = src[k][2];
+            first = k;
+        }
+    }
+    if first == 12 {
+        return false;
+    }
+    for k in 0..n {
+        if src[k][2] > hz {
+            continue;
+        }
+        let du = src[k][0] - src[first][0];
+        let dv = src[k][1] - src[first][1];
+        let d = du * du + dv * dv;
+        if d > far {
+            far = d;
+            next = k;
+        }
+    }
+    if next < 12 && far > 0.0025 {
+        for k in 0..n {
+            if src[k][2] > hz {
+                continue;
+            }
+            let d = (src[k][0] - src[first][0]) * (src[next][1] - src[first][1])
+                - (src[k][1] - src[first][1]) * (src[next][0] - src[first][0]);
+            if d > area {
+                area = d;
+                third = k;
+            }
+            if -d > opposite {
+                opposite = -d;
+                fourth = k;
+            }
+        }
+    }
+    let mut patch = 0.;
+    if (left.flags | right.flags) & PLATE != 0 {
+        let count = clip(&src, &mut dst, n, 2, 1., hz);
+        let mut q = 0.;
+        for i in 0..count {
+            let j = if i == 0 { count - 1 } else { i - 1 };
+            q += dst[j][0] * dst[i][1] - dst[i][0] * dst[j][1];
+        }
+        let points = 1
+            + (next < 12 && far >= 0.001) as u32
+            + (third < 12 && area >= 0.002) as u32
+            + (fourth < 12 && opposite >= 0.002) as u32;
+        patch = max(0.008, q.abs() * 0.5 / (points as f64));
+    }
+    for (o, valid) in [
+        (first, true),
+        (next, far >= 0.001),
+        (third, area >= 0.002),
+        (fourth, opposite >= 0.002),
+    ] {
+        if !valid || o >= 12 {
+            continue;
+        }
+        let U = src[o][0];
+        let V = src[o][1];
+        let D = src[o][2];
+        let W = 0.5 * (hz + D);
+        let px = P[0] + r[u] * U + r[v] * V + nx * W;
+        let py = P[1] + r[u + 1] * U + r[v + 1] * V + ny * W;
+        let pz = P[2] + r[u + 2] * U + r[v + 2] * V + nz * W;
+        emit(
+            if swap { b } else { a },
+            if swap { a } else { b },
+            [px, py, pz],
+            [sign * nx, sign * ny, sign * nz],
+            hz - D,
+            fast,
+            patch,
+            2. * min(hz, B.h[axis / 3]),
+        );
+    }
+    true
+}
+#[inline(always)]
+fn limit(x: f64, lo: f64, hi: f64) -> f64 {
+    max(lo, min(hi, x))
+}
+#[inline(never)]
+unsafe fn edge(a: usize, b: usize, i: usize, j: usize, s: f64, depth: f64, fast: bool, C: f64) {
+    let A = shape(a);
+    let B = shape(b);
+    let u = &body(A.body as usize).r;
+    let v = &body(B.body as usize).r;
+    let I = 3 * i;
+    let J = 3 * j;
+    let k = 1. / sqrt(max(1e-12, 1. - C * C));
+    let nx = (u[I + 1] * v[J + 2] - u[I + 2] * v[J + 1]) * s * k;
+    let ny = (u[I + 2] * v[J] - u[I] * v[J + 2]) * s * k;
+    let nz = (u[I] * v[J + 1] - u[I + 1] * v[J]) * s * k;
+    if fast {
+        let mut axis = 6;
+        let mut near = 0.923;
+        let mut dir = 1.;
+        for t in 0..3 {
+            let k = 3 * t;
+            let q = u[k] * nx + u[k + 1] * ny + u[k + 2] * nz;
+            if q.abs() > near {
+                near = q.abs();
+                axis = t;
+                dir = if q > 0. { 1. } else { -1. };
+            }
+            let p = v[k] * nx + v[k + 1] * ny + v[k + 2] * nz;
+            if p.abs() > near {
+                near = p.abs();
+                axis = t + 3;
+                dir = if p > 0. { 1. } else { -1. };
+            }
+        }
+        if axis < 6
+            && if axis < 3 {
+                face(a, b, axis, -dir, false, true)
+            } else {
+                face(b, a, axis - 3, dir, true, true)
+            }
+        {
+            return;
+        }
+    }
+    let mut p = bbox(a).p;
+    let mut q = bbox(b).p;
+    for l in 0..3 {
+        let r = 3 * l;
+        if l != i {
+            let m = if u[r] * nx + u[r + 1] * ny + u[r + 2] * nz > 0. {
+                -A.h[l]
+            } else {
+                A.h[l]
+            };
+            p[0] += m * u[r];
+            p[1] += m * u[r + 1];
+            p[2] += m * u[r + 2];
+        }
+        if l != j {
+            let m = if v[r] * nx + v[r + 1] * ny + v[r + 2] * nz > 0. {
+                B.h[l]
+            } else {
+                -B.h[l]
+            };
+            q[0] += m * v[r];
+            q[1] += m * v[r + 1];
+            q[2] += m * v[r + 2];
+        }
+    }
+    let o = diff(q, p);
+    let l = dotv(u, I, &o);
+    let m = dotv(v, J, &o);
+    let t = limit((l - C * m) * k * k, -A.h[i], A.h[i]);
+    let f = limit(C * t - m, -B.h[j], B.h[j]);
+    let centre = [
+        0.5 * (p[0] + t * u[I] + q[0] + f * v[J]),
+        0.5 * (p[1] + t * u[I + 1] + q[1] + f * v[J + 1]),
+        0.5 * (p[2] + t * u[I + 2] + q[2] + f * v[J + 2]),
+    ];
+    let thick = 2.
+        * min(
+            min(A.h[(i + 1) % 3], A.h[(i + 2) % 3]),
+            min(B.h[(j + 1) % 3], B.h[(j + 2) % 3]),
+        );
+    emit(
+        a,
+        b,
+        centre,
+        [nx, ny, nz],
+        depth,
+        fast,
+        min(0.082, 0.009 + depth * 0.315),
+        thick,
+    );
+}
+#[inline(never)]
+unsafe fn report(a: usize, b: usize, key: usize, s: f64, d: f64, m: &M, fast: bool) -> bool {
+    if USED > BATCH - 4 {
+        flush(0);
+    }
+    let before = USED;
+    if key < 3 {
+        face(a, b, key, -s, false, fast);
+    } else if key < 6 {
+        face(b, a, key - 3, s, true, fast);
+    } else {
+        edge(a, b, (key - 6) / 3, key % 3, s, d, fast, m[key - 6]);
+    }
+    if USED != before && *ASLEEP.get_unchecked(shape(b).body as usize) != 0 {
+        return flush(shape(b).body as usize + 1);
+    }
+    false
+}
+
+#[inline(never)]
+unsafe fn intersect(a: usize, b: usize, u: &M, v: &M, h: V, H: V, t: V) -> bool {
+    // Reject local Y first. Resolve ties in the same canonical X, Y, Z order.
+    let y = dotv(u, 3, &t);
+    let m3 = dot(u, 3, v, 0);
+    let m4 = dot(u, 3, v, 3);
+    let m5 = dot(u, 3, v, 6);
+    let d1 = h[1] + m3.abs() * H[0] + m4.abs() * H[1] + m5.abs() * H[2] - y.abs();
+    if d1 <= 0. {
+        return false;
+    }
+    let x = dotv(u, 0, &t);
+    let m0 = dot(u, 0, v, 0);
+    let m1 = dot(u, 0, v, 3);
+    let m2 = dot(u, 0, v, 6);
+    let d0 = h[0] + m0.abs() * H[0] + m1.abs() * H[1] + m2.abs() * H[2] - x.abs();
+    if d0 <= 0. {
+        return false;
+    }
+    let z = dotv(u, 6, &t);
+    let m6 = dot(u, 6, v, 0);
+    let m7 = dot(u, 6, v, 3);
+    let m8 = dot(u, 6, v, 6);
+    let d2 = h[2] + m6.abs() * H[0] + m7.abs() * H[1] + m8.abs() * H[2] - z.abs();
+    if d2 <= 0. {
+        return false;
+    }
+    let X = dotv(v, 0, &t);
+    let d3 = H[0] + m0.abs() * h[0] + m3.abs() * h[1] + m6.abs() * h[2] - X.abs();
+    if d3 <= 0. {
+        return false;
+    }
+    let other_y = dotv(v, 3, &t);
+    let d4 = H[1] + m1.abs() * h[0] + m4.abs() * h[1] + m7.abs() * h[2] - other_y.abs();
+    if d4 <= 0. {
+        return false;
+    }
+    let other_z = dotv(v, 6, &t);
+    let d5 = H[2] + m2.abs() * h[0] + m5.abs() * h[1] + m8.abs() * h[2] - other_z.abs();
+    if d5 <= 0. {
+        return false;
+    }
+    let mut best = d0;
+    let mut key = 0;
+    let mut s = sign(x);
+    if d1 < best {
+        best = d1;
+        key = 1;
+        s = sign(y);
+    }
+    if d2 < best {
+        best = d2;
+        key = 2;
+        s = sign(z);
+    }
+    if d3 < best - 0.0005 {
+        best = d3;
+        key = 3;
+        s = sign(X);
+    }
+    if d4 < best - 0.0005 {
+        best = d4;
+        key = 4;
+        s = sign(other_y);
+    }
+    if d5 < best - 0.0005 {
+        best = d5;
+        key = 5;
+        s = sign(other_z);
+    }
+    let ca = [x, y, z];
+    let m = [m0, m1, m2, m3, m4, m5, m6, m7, m8];
+    for i in 0..3 {
+        let l = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        for j in 0..3 {
+            let n = i * 3 + j;
+            let w = 1. - m[n] * m[n];
+            if w < 1e-9 {
+                continue;
+            }
+            let r = (j + 1) % 3;
+            let p = (j + 2) % 3;
+            let z = ca[k] * m[3 * l + j] - ca[l] * m[3 * k + j];
+            let d = h[l] * m[3 * k + j].abs()
+                + h[k] * m[3 * l + j].abs()
+                + H[r] * m[3 * i + p].abs()
+                + H[p] * m[3 * i + r].abs()
+                - z.abs();
+            if d <= 0. {
+                return false;
+            }
+            if d * d < best * best * w * 0.96 {
+                let f = d / sqrt(w);
+                if f < best - 0.002 {
+                    best = f;
+                    key = n + 6;
+                    s = sign(z);
+                }
+            }
+        }
+    }
+    report(a, b, key, s, best, &m, false)
+}
+struct Interval {
+    first: f64,
+    last: f64,
+    key: usize,
+    s: f64,
+    travel: f64,
+}
+impl Interval {
+    #[inline(always)]
+    fn test(&mut self, k: usize, start: f64, end: f64, radius: f64, unit: f64) -> bool {
+        let v = end - start;
+        if v.abs() < 1e-10 {
+            return start.abs() < radius;
+        }
+        let near = if v < 0. { radius } else { -radius };
+        let t = (near - start) / v;
+        let u = (-near - start) / v;
+        if t > self.first {
+            if self.key == 15 || t > self.first + if k >= 6 { 0.004 } else { 0.00001 } {
+                self.key = k;
+                self.s = if v < 0. { 1. } else { -1. };
+                self.travel = (radius - self.s * end) * unit;
+            }
+            self.first = t;
+        }
+        if u < self.last {
+            self.last = u;
+        }
+        self.first <= self.last
+    }
+}
+#[inline(never)]
+unsafe fn swept(a: usize, b: usize, u: &M, v: &M, h: V, H: V, t: V, o: V) -> bool {
+    let mut path = Interval {
+        first: -1e5,
+        last: 1.,
+        key: 15,
+        s: 0.,
+        travel: 0.,
+    };
+    let mut ca = [0.; 3];
+    let mut st = [0.; 3];
+    let mut m = [0.; 9];
+    for i in 0..3 {
+        let j = 3 * i;
+        ca[i] = dotv(u, j, &t);
+        st[i] = dotv(u, j, &o);
+        m[j] = dot(u, j, v, 0);
+        m[j + 1] = dot(u, j, v, 3);
+        m[j + 2] = dot(u, j, v, 6);
+        let d = h[i] + m[j].abs() * H[0] + m[j + 1].abs() * H[1] + m[j + 2].abs() * H[2];
+        if !path.test(i, st[i], ca[i], d, 1.) {
+            return false;
+        }
+    }
+    for i in 0..3 {
+        let j = 3 * i;
+        let d = H[i] + m[i].abs() * h[0] + m[i + 3].abs() * h[1] + m[i + 6].abs() * h[2];
+        if !path.test(i + 3, dotv(v, j, &o), dotv(v, j, &t), d, 1.) {
+            return false;
+        }
+    }
+    for i in 0..3 {
+        let l = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        for j in 0..3 {
+            let n = i * 3 + j;
+            let w = 1. - m[n] * m[n];
+            if w < 1e-8 {
+                continue;
+            }
+            let r = (j + 1) % 3;
+            let p = (j + 2) % 3;
+            let z = ca[k] * m[3 * l + j] - ca[l] * m[3 * k + j];
+            let O = st[k] * m[3 * l + j] - st[l] * m[3 * k + j];
+            let d = h[l] * m[3 * k + j].abs()
+                + h[k] * m[3 * l + j].abs()
+                + H[r] * m[3 * i + p].abs()
+                + H[p] * m[3 * i + r].abs();
+            if !path.test(n + 6, O, z, d, 1. / sqrt(w)) {
+                return false;
+            }
+        }
+    }
+    if path.last <= 0. {
+        return false;
+    }
+    let axis = path.key;
+    let s = path.s;
+    if path.first < -0.017 || axis == 15 {
+        if axis < 15 {
+            let r = if axis >= 6 {
+                let k = (axis - 6) / 3 * 3;
+                let l = (axis % 3) * 3;
+                [
+                    u[k + 1] * v[l + 2] - u[k + 2] * v[l + 1],
+                    u[k + 2] * v[l] - u[k] * v[l + 2],
+                    u[k] * v[l + 1] - u[k + 1] * v[l],
+                ]
+            } else {
+                let q = if axis < 3 { u } else { v };
+                let k = (axis % 3) * 3;
+                [q[k], q[k + 1], q[k + 2]]
+            };
+            let from = s * (o[0] * r[0] + o[1] * r[1] + o[2] * r[2]);
+            let to = s * (t[0] * r[0] + t[1] * r[1] + t[2] * r[2]);
+            if from > 0. && to < from * 0.79 {
+                return report(a, b, axis, s, path.travel, &m, true);
+            }
+        }
+        return intersect(a, b, u, v, h, H, t);
+    }
+    report(a, b, axis, s, path.travel, &m, true)
+}
+#[inline(always)]
+unsafe fn test(a: usize, b: usize) -> bool {
+    let A = bbox(a);
+    let B = bbox(b);
+    let p = shape(a);
+    let q = shape(b);
+    let l = body(p.body as usize);
+    let r = body(q.body as usize);
+    let t = diff(A.p, B.p);
+    let u = &l.r;
+    let v = &r.r;
+    let h = p.h;
+    let H = q.h;
+    if A.fast | B.fast != 0 {
+        let o = diff(A.o, B.o);
+        if distance(t, o) >= 0.39 * (shortest(h) + shortest(H)) {
+            return swept(a, b, u, v, h, H, t, o);
+        }
+    }
+    intersect(a, b, u, v, h, H, t)
+}
+
+// For a dense compound many candidates belong to that same solid or
+// another plate on its rigid frame. Mark all ranks of larger families in
+// 64-bit words and remove them from the candidate set at once. The fixed
+// pool uses 256 KiB. A family that does not fit is still checked by member.
+static mut OWN: [u64; 32768] = [0; 32768];
+static mut START: [usize; MAX_BODIES] = [0; MAX_BODIES];
+static mut OWNER: [usize; MAX_BODIES] = [0; MAX_BODIES];
+static mut KEYS: [usize; 8192] = [0; 8192];
+#[inline(always)]
+// Partition the stacked members by the exact group and root identity.
+// The hash only selects a starting slot. The body at the first insertion
+// represents the class, so its row is always set before later members.
+// At most 4096 bodies enter the 8192 slots. Unstacked bodies retain their
+// own membership, including the case where only their partner is stacked.
+unsafe fn group(j: usize, b: &Body) -> usize {
+    if b.flags & PLATE == 0 || b.group == 0 {
+        return j;
+    }
+    let mut slot =
+        ((b.root.wrapping_add(b.group.wrapping_mul(1337))).wrapping_mul(2654435761) >> 19) as usize;
+    loop {
+        let other = *KEYS.get_unchecked(slot);
+        if other == 0 {
+            *KEYS.get_unchecked_mut(slot) = j + 1;
+            return j;
+        }
+        let c = body(other - 1);
+        if b.group == c.group && b.root == c.root {
+            return other - 1;
+        }
+        slot = (slot + 1) & 8191;
+    }
+}
+static mut MEMBERS: [usize; MAX_BODIES] = [0; MAX_BODIES];
+static mut ASLEEP: [u32; MAX_BODIES] = [0; MAX_BODIES];
+// Quantized bins can admit extra candidates. The floating-point tests
+// below still verify each candidate with the original double precision.
+const Y: usize = 128;
+const Z: usize = 256;
+#[inline(always)]
+unsafe fn step_flags(i: usize, live: usize) {
+    *ASLEEP.get_unchecked_mut(i) = 0;
+    let b = body(i);
+    for k in b.start as usize..b.end as usize {
+        let z = bbox(k).rank as usize;
+        *BITS.get_unchecked_mut(live + (z >> 6)) |= 1u64 << (z & 63);
+    }
+}
+#[inline(always)]
+unsafe fn member(a: &Shape, b: &Shape) -> bool {
+    if a.body == b.body {
+        return true;
+    }
+    let l = body(a.body as usize);
+    let r = body(b.body as usize);
+    if (l.flags | r.flags) & PLATE == 0 {
+        return false;
+    }
+    l.group != 0 && (l.group == r.group && l.root == r.root || l.group == b.seat)
+        || r.group != 0 && r.group == a.seat
+}
+// Stable X sweep in dense rank order. All bounds include any fast endpoints.
+#[no_mangle]
+pub unsafe extern "C" fn sweep(n: usize, nb: usize) {
+    if n > CAP || nb > MAX_BODIES || n < 2 {
+        return;
+    }
+    USED = 0;
+    KEYS.fill(0);
+    MEMBERS[..nb].fill(0);
+    let mut first = 32767usize;
+    let mut last = 0usize;
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    let mut front = f64::INFINITY;
+    let mut back = f64::NEG_INFINITY;
+    for j in 0..nb {
+        let b = body(j);
+        *ASLEEP.get_unchecked_mut(j) = b.flags & SLEEP;
+        let cluster = group(j, b);
+        *OWNER.get_unchecked_mut(j) = cluster;
+        *MEMBERS.get_unchecked_mut(cluster) += (b.end - b.start) as usize;
+        for i in b.start as usize..b.end as usize {
+            let mut a = pose(b, shape(i));
+            low = min(low, a.y);
+            high = max(high, a.Y);
+            front = min(front, a.z);
+            back = max(back, a.Z);
+            let k = (floor(a.x * 32.) as i32)
+                .saturating_add(16384)
+                .clamp(0, 32767) as usize;
+            first = first.min(k);
+            last = last.max(k);
+            *BINS.get_unchecked_mut(k) += 1;
+            a.rank = k as u32;
+            *BOXES.get_unchecked_mut(i) = a;
+        }
+    }
+    let mut pos = 0;
+    for t in first..=last {
+        let c = BINS[t];
+        BINS[t] = pos;
+        pos += c;
+    }
+    for i in 0..n {
+        let k = bbox(i).rank as usize;
+        let e = BINS.get_unchecked_mut(k);
+        *ORDER.get_unchecked_mut(*e) = i;
+        *e += 1;
+    }
+    BINS[first..=last].fill(0);
+    let width = Y as f64 / max(0.001, high - low);
+    let depth = Z as f64 / max(0.001, back - front);
+    let words = (n + 63) >> 6;
+    let live = (2 * Y + 2 * Z) * words;
+    BITS[..live + words].fill(0);
+    // The first row is all zero. One lookup therefore handles small
+    // families and the capacity fallback without an inner-loop branch.
+    let mut off = words;
+    for j in 0..nb {
+        let family = *OWNER.get_unchecked(j);
+        if j != family {
+            *START.get_unchecked_mut(j) = *START.get_unchecked(family);
+        } else {
+            let include = *MEMBERS.get_unchecked(j) >= 4 && off + words <= 32768;
+            *START.get_unchecked_mut(j) = if include { off } else { 0 };
+            if include {
+                off += words;
+            }
+        }
+    }
+    OWN[..off].fill(0);
+    for i in 1..n {
+        let a = *ORDER.get_unchecked(i);
+        let x = bbox(a).x;
+        let mut j = i;
+        while j != 0 && bbox(*ORDER.get_unchecked(j - 1)).x > x {
+            *ORDER.get_unchecked_mut(j) = *ORDER.get_unchecked(j - 1);
+            j -= 1;
+        }
+        *ORDER.get_unchecked_mut(j) = a;
+    }
+    for i in 0..n {
+        let id = *ORDER.get_unchecked(i);
+        let a = BOXES.get_unchecked_mut(id);
+        a.rank = i as u32;
+        let u = (((a.y - low) * width) as usize).min(Y - 1);
+        let v = (((a.Y - low) * width) as usize).min(Y - 1);
+        let h = (((a.z - front) * depth) as usize).min(Z - 1);
+        let k = (((a.Z - front) * depth) as usize).min(Z - 1);
+        let mask = 1u64 << (i & 63);
+        let w = i >> 6;
+        if i & 63 == 0 {
+            *STRIPS.get_unchecked_mut(w) = a.x;
+        }
+        *BITS.get_unchecked_mut(w + u * words) |= mask;
+        *BITS.get_unchecked_mut(w + (2 * Y - 1 - v) * words) |= mask;
+        *BITS.get_unchecked_mut(w + (h + 2 * Y) * words) |= mask;
+        *BITS.get_unchecked_mut(w + (2 * Y + 2 * Z - 1 - k) * words) |= mask;
+        let own = *START.get_unchecked(shape(id).body as usize);
+        if own != 0 {
+            *OWN.get_unchecked_mut(own + w) |= mask;
+        }
+        if *ASLEEP.get_unchecked(shape(id).body as usize) == 0 {
+            *BITS.get_unchecked_mut(w + live) |= mask;
+        }
+        *ROWS.get_unchecked_mut(i) = Entry {
+            i: (v * words) as u32,
+            j: ((2 * Y - 1 - u) * words) as u32,
+            k: ((k + 2 * Y) * words) as u32,
+            l: ((2 * Y + 2 * Z - 1 - h) * words) as u32,
+            index: id as u32,
+        };
+    }
+    for (a, b) in [
+        (0, Y),
+        (Y, 2 * Y),
+        (2 * Y, 2 * Y + Z),
+        (2 * Y + Z, 2 * Y + 2 * Z),
+    ] {
+        for i in ((a + 1) * words)..b * words {
+            *BITS.get_unchecked_mut(i) |= *BITS.get_unchecked(i - words);
+        }
+    }
+    for i in 0..n {
+        let e = ROWS.get_unchecked(i);
+        let id = e.index as usize;
+        let a = bbox(id);
+        let v = shape(id);
+        let own = *START.get_unchecked(v.body as usize);
+        let mut moving = if *ASLEEP.get_unchecked(v.body as usize) == 0 {
+            u64::MAX
+        } else {
+            0
+        };
+        let mut gate = u64::MAX << ((i + 1) & 63);
+        'scan: for w in (i + 1) >> 6..words {
+            if *STRIPS.get_unchecked(w) >= a.X {
+                break;
+            }
+            let set = gate
+                & !*OWN.get_unchecked(own + w)
+                & *BITS.get_unchecked(w + e.i as usize)
+                & *BITS.get_unchecked(w + e.j as usize)
+                & *BITS.get_unchecked(w + e.k as usize)
+                & *BITS.get_unchecked(w + e.l as usize);
+            let mut f = set & (moving | *BITS.get_unchecked(live + w));
+            gate = u64::MAX;
+            while f != 0 {
+                let j = (w << 6) + f.trailing_zeros() as usize;
+                f &= f - 1;
+                let other = *ORDER.get_unchecked(j);
+                let b = bbox(other);
+                if b.x >= a.X {
+                    break 'scan;
+                }
+                if b.Y <= a.y || b.y >= a.Y || b.Z <= a.z || b.z >= a.Z {
+                    continue;
+                }
+                let q = shape(other);
+                if member(v, q) {
+                    continue;
+                }
+                if moving == 0 {
+                    if test(other, id) {
+                        step_flags(v.body as usize, live);
+                        moving = u64::MAX;
+                        f = set & (!1u64 << (j & 63));
+                    }
+                } else if test(id, other) && *ASLEEP.get_unchecked(q.body as usize) != 0 {
+                    step_flags(q.body as usize, live);
+                }
+            }
+        }
+    }
+    if USED != 0 {
+        flush(0);
+    }
+}

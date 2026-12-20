@@ -1,0 +1,4 @@
+waveRecords:
+  per: player
+  private: true
+  waveCard: {}

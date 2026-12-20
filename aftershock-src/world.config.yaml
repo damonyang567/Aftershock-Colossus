@@ -1,0 +1,22 @@
+name: "Aftershock"
+description: "DEAD AIR. You buried your sister in February. Now she's on the radio. Chase her signal through 64 missions. In free play, steal a 1,281 kg safe (E with a rocket launcher) or rob the money train. Hold V to grapple. 0 winch. K demolition. Hold X to rebuild."
+cover: "cdn/value.d71cc34314ed301b97b91f3c930b4aebcbd90e9e55ad94818c92f2c7396d6177.jpg"
+achievements:
+  meridianCrown: { name: "King of the Block", description: "Finish a Meridian demolition round in first place with at least 100,000 points.", trophy: trophies/meridian.json }
+  millionFall: { name: "Million Point Wrecking Crew", description: "Top a demolition round with at least 1,000,000 points.", trophy: trophies/cup.json }
+  airRadio: { name: "Come In, Kit", description: "Complete your first DEAD AIR story mission.", trophy: trophies/airRadio.json }
+  airCassette: { name: "Mixtape", description: "Collect 8 different tapes in DEAD AIR.", trophy: trophies/airCassette.json }
+  airPot: { name: "Set Another Place", description: "Reach any of the three endings in DEAD AIR.", trophy: trophies/airPot.json }
+  airWatch: { name: "Right on Time", description: "Earn all three stars on a DEAD AIR night shift.", trophy: trophies/airWatch.json }
+sell:
+  raygun: { name: "Ray Gun", price: 500, once: true }
+  meteor: { name: "Meteor launcher", price: 400, once: true }
+  faultline: { name: "Faultline launcher", price: 500, once: true }
+  deepbore: { name: "Deep Bore launcher", price: 700, once: true }
+  finish_arctic: { name: "Arctic launcher finish", price: 250, once: true }
+  finish_neon: { name: "Neon Riot launcher finish", price: 250, once: true }
+  finish_ember: { name: "Obsidian Ember launcher finish", price: 350, once: true }
+  finish_chrome: { name: "Mirror Chrome launcher finish", price: 450, once: true }
+  finish_gilded: { name: "24K Gilded launcher finish", price: 600, once: true }
+engine:
+  core: 2

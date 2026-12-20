@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Aftershock · 60 m 巨人版</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#0b0d10;--panel:rgba(12,16,22,.82);--fg:#e6edf5;--dim:#8e9aa8;--line:rgba(255,255,255,.11);--acc:#ffbf58;--ok:#7fd1a6;--bad:#e0836a}
+*{box-sizing:border-box;user-select:none}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090c11;color:var(--fg);font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#gl{position:fixed;inset:0;width:100vw;height:100vh;display:block;cursor:crosshair}
+#sceneStatus{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:29;pointer-events:none;
+  background:#111720f7;color:var(--fg);border:1px solid #ffffff26;border-radius:12px;padding:19px 21px;
+  width:min(354px,calc(100vw - 32px));box-shadow:0 10px 45px #0007}
+#sceneStatus[hidden]{display:none}
+#sceneStatus header{display:flex;align-items:center;justify-content:space-between;letter-spacing:.09em;color:#ffa15c;font-size:11px;font-weight:800}
+#sceneStatus strong{display:block;font:600 16px/1.55 "Microsoft YaHei UI",system-ui,sans-serif;margin:10px 0 12px}
+#sceneStatus .steps{height:3px;background:#ffffff24;border-radius:2px;overflow:hidden}
+#sceneStatus .steps i{display:block;width:25%;height:100%;background:#ffa15c;transition:width .22s}
+#sceneStatus small{display:block;margin-top:10px;color:#bfcbdb;font:12px/1.55 "Microsoft YaHei UI",system-ui,sans-serif;overflow-wrap:anywhere}
+#sceneStatus[data-error] .steps{display:none}
+#sceneStatus[data-error] header{color:#ff957d}
+
+/* Crosshair */
+#crosshair{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);pointer-events:none;z-index:10;display:flex;flex-direction:column;align-items:center;gap:6px}
+#crosshair .reticle{width:22px;height:22px;position:relative;opacity:.9}
+#crosshair .reticle::before,#crosshair .reticle::after{content:"";position:absolute;background:rgba(255,255,255,.92);box-shadow:0 0 4px rgba(0,0,0,.85)}
+#crosshair .reticle::before{left:10px;top:2px;width:2px;height:18px}
+#crosshair .reticle::after{top:10px;left:2px;height:2px;width:18px}
+#aimDist{font-size:10px;color:#fff8e8;text-shadow:0 1px 4px #000;background:rgba(0,0,0,.38);padding:1px 6px;border-radius:99px;letter-spacing:.05em}
+
+/* Keep the plus at the optical centre, regardless of the width of a name. */
+#crosshair.campusAim{width:22px;height:22px;justify-content:center}
+.campusAim #aimDist{position:absolute;top:26px;left:50%;transform:translateX(-50%);white-space:nowrap;display:flex;align-items:center;gap:7px;padding:3px 7px;background:#101418c9;font:600 11px/1.35 system-ui,"Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.campusAim #aimDist:not([data-item=""]){padding:4px 9px;border:1px solid #ffffff24;border-radius:6px}
+.campusAim #aimDist:not([data-item=""])::before{content:attr(data-item);font-weight:750;color:#ffb469}
+.campusAim #aimDist:not([data-use=""])::after{content:attr(data-use);border-left:1px solid #ffffff40;padding-left:7px;color:#f5eee1}
+/* Top HUD — sleek single-row bar + compact stats */
+.hud-top{position:fixed;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;pointer-events:none;z-index:20}
+.bar-wrap{position:relative;pointer-events:auto}
+.bar{display:flex;flex-wrap:nowrap;white-space:nowrap;align-items:center;gap:5px;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:10px;padding:5px 9px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.brand{font-weight:800;letter-spacing:.12em;color:#fff;margin-right:3px;font-size:10.5px}
+.brand span{color:var(--acc)}
+select,button.btn{background:rgba(255,255,255,.07);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:3px 7px;font:inherit;font-size:10.5px;cursor:pointer;transition:background .12s,border-color .12s;white-space:nowrap}
+select:hover,button.btn:hover{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.25)}
+button.btn.on{background:rgba(255,191,88,.22);border-color:var(--acc);color:#fff8e8}
+select option{background:#12171f;color:var(--fg)}
+
+#actionsMenu{position:absolute;top:40px;left:0;display:none;flex-direction:column;gap:8px;min-width:340px;background:rgba(12,16,22,.94);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:10px;padding:10px 12px;box-shadow:0 14px 36px rgba(0,0,0,.55);z-index:26}
+#actionsMenu.open{display:flex}
+.act-group{display:flex;flex-direction:column;gap:5px}
+.act-label{font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
+.act-row{display:flex;flex-wrap:wrap;gap:5px}
+
+.stats{pointer-events:auto;display:grid;grid-auto-flow:column;gap:10px;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:10px;padding:5px 11px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.stat{display:flex;flex-direction:column;align-items:flex-end}
+.stat b{font-size:12.5px;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat span{font-size:8.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);white-space:nowrap}
+
+/* Status toast / hint (safely below single-row bar) */
+#hint{position:fixed;top:52px;left:50%;transform:translateX(-50%);background:rgba(12,16,22,.72);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:99px;padding:3px 12px;font-size:10px;color:#d8e2ee;pointer-events:none;z-index:15;white-space:nowrap;max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis}
+@media (max-width:1080px){
+  .bar{gap:4px;padding:4px 7px}
+  .stats{gap:7px;padding:4px 8px}
+  .stat b{font-size:11px}
+  select,button.btn{padding:3px 5px;font-size:10px}
+}
+@media (max-width:920px){
+  .stat.opt{display:none}
+}
+#toast{position:fixed;top:80px;left:50%;transform:translateX(-50%);background:rgba(20,26,36,.88);backdrop-filter:blur(10px);border:1px solid var(--acc);border-radius:99px;padding:4px 14px;font-size:11px;font-weight:700;color:#fff8e8;pointer-events:none;z-index:25;opacity:0;transition:opacity .2s}
+#toast.show{opacity:1}
+
+/* Zombies Circular Heading-Up Radar */
+#zombieRadarWrap{position:fixed;top:64px;right:14px;z-index:18;display:none;flex-direction:column;align-items:center;gap:4px;pointer-events:none}
+#zombieRadarWrap.open{display:flex}
+#zombieRadar{border-radius:50%;background:rgba(9,13,20,.82);border:1px solid rgba(118,244,255,.32);box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.radar-legend{font-size:9px;color:#b8c7d8;background:rgba(9,13,20,.78);border:1px solid var(--line);border-radius:99px;padding:2px 8px;white-space:nowrap}
+
+/* ESC Pause / Settings / Controls / Records Modal */
+#pauseModal{position:fixed;inset:0;z-index:35;display:none;align-items:center;justify-content:center;background:rgba(7,10,15,.72);backdrop-filter:blur(8px)}
+#pauseModal.open{display:flex}
+.pause-card{width:min(580px,92vw);max-height:86vh;display:flex;flex-direction:column;background:rgba(13,17,24,.97);border:1px solid rgba(255,255,255,.16);border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.7);overflow:hidden}
+.pause-head{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line)}
+.pause-head h2{margin:0;font-size:14px;letter-spacing:.1em;color:#fff}
+.pause-head h2 span{color:var(--acc)}
+.pause-tabs{display:flex;gap:6px;padding:10px 18px 0;border-bottom:1px solid var(--line)}
+.ptab{background:transparent;color:var(--dim);border:none;border-bottom:2px solid transparent;padding:6px 12px 9px;font:600 11px inherit;cursor:pointer;letter-spacing:.04em}
+.ptab:hover{color:#fff}
+.ptab.active{color:var(--acc);border-bottom-color:var(--acc)}
+.pause-body{padding:16px 18px;overflow:auto;display:flex;flex-direction:column;gap:14px}
+.ppane{display:none;flex-direction:column;gap:12px}
+.ppane.active{display:flex}
+.set-row{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.set-row label{font-size:11.5px;color:#dce5f0}
+.set-ctrl{display:flex;align-items:center;gap:10px}
+.set-ctrl input[type=range]{width:165px;accent-color:var(--acc)}
+.set-val{min-width:44px;text-align:right;font-weight:700;color:var(--acc)}
+.set-toggles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;padding-top:4px}
+.set-toggles .btn{padding:7px 10px;text-align:center}
+.set-footer{display:flex;justify-content:space-between;align-items:center;padding-top:6px}
+.ctrl-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ctrl-box{background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.ctrl-box h3{margin:0 0 6px;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--acc)}
+.ctrl-box div{font-size:10.5px;color:#c2cedb;line-height:1.65}
+.ctrl-box b{color:#fff}
+.rec-best{display:inline-block;margin-bottom:10px;padding:3px 10px;border-radius:99px;background:rgba(255,191,88,.2);border:1px solid var(--acc);color:var(--acc);font-size:10.5px;font-weight:700;letter-spacing:.06em}
+#zoBestLine{font-size:11px;color:#b8c7d8;margin-bottom:14px}
+
+/* Dead Air Story / Heist Campaign HUD, 3D Beacon & Result Modal */
+#storyHud{position:fixed;top:82px;left:50%;transform:translateX(-50%);z-index:21;display:none;flex-direction:column;align-items:center;gap:4px;background:rgba(10,15,24,.90);backdrop-filter:blur(10px);border:1px solid rgba(110,255,196,.4);border-radius:10px;padding:7px 14px;min-width:290px;max-width:92vw;box-shadow:0 10px 28px rgba(0,0,0,.5)}
+#storyHud.open{display:flex}
+.sh-top{display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px;font-size:10px;color:#8ea4ba}
+#shTitle{font-weight:700;color:#fff;letter-spacing:.03em}
+#shTimer{font-weight:800;font-size:12px;font-variant-numeric:tabular-nums}
+#shGoal{font-size:12.5px;font-weight:700;color:#6effc4;text-align:center}
+#shHint{font-size:10.5px;color:#c2cedb;text-align:center}
+#shScanBar{width:100%;height:5px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden;display:none}
+#shScanFill{height:100%;width:0%;background:#6effc4}
+#storyBeacon{position:fixed;transform:translate(-50%,-50%);z-index:16;pointer-events:none;display:none;flex-direction:column;align-items:center;gap:3px}
+#storyBeacon.open{display:flex}
+.sb-dia{width:12px;height:12px;transform:rotate(45deg);background:rgba(110,255,196,.92);border:2px solid #fff;box-shadow:0 0 12px rgba(110,255,196,.9)}
+#sbLabel{font-size:10px;font-weight:700;color:#6effc4;background:rgba(7,12,18,.86);padding:2px 7px;border-radius:4px;white-space:nowrap;border:1px solid rgba(110,255,196,.4)}
+#storyResult{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(7,10,16,.76);backdrop-filter:blur(8px)}
+#storyResult.open{display:flex}
+.camp-chapters{display:flex;flex-wrap:wrap;gap:5px}
+.camp-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
+.camp-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 10px;background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:8px}
+.camp-info{display:flex;flex-direction:column;gap:1px}
+.camp-info b{font-size:11.5px;color:#fff}
+.camp-info span{font-size:10px;color:var(--dim)}
+.camp-right{display:flex;align-items:center;gap:8px}
+.camp-stars{color:var(--acc);letter-spacing:1px;font-size:11px}
+
+/* HD GLB Garage */
+.gar-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.gar-field{display:flex;flex-direction:column;gap:3px}
+.gar-field label{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
+.gar-tints{display:flex;flex-wrap:wrap;gap:6px}
+.tint-swatch{width:22px;height:22px;border-radius:50%;border:2px solid rgba(255,255,255,.25);cursor:pointer}
+.tint-swatch.active{border-color:#fff;box-shadow:0 0 0 2px var(--acc)}
+.gar-saved{display:flex;flex-direction:column;gap:5px;max-height:130px;overflow:auto}
+
+@media (max-width:760px){
+  .bar{flex-wrap:wrap;max-width:calc(100vw - 24px)}
+  .stats{display:none}
+  .wep{padding:4px 6px;font-size:10px}
+  .ctrl-grid,.gar-grid{grid-template-columns:1fr}
+}
+.variants{display:none;gap:4px;flex-wrap:wrap;justify-content:center;background:rgba(12,16,22,.78);backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:99px;padding:4px 8px}
+.variants.open{display:flex}
+.varpill{background:rgba(255,255,255,.06);color:var(--dim);border:1px solid transparent;border-radius:99px;padding:2px 9px;font:600 10px monospace;cursor:pointer}
+.varpill:hover{color:#fff;background:rgba(255,255,255,.12)}
+.varpill.active{background:rgba(255,191,88,.24);border-color:var(--acc);color:#fff8e8}
+#zombieHud{display:none;align-items:center;gap:16px;background:rgba(24,10,12,.88);backdrop-filter:blur(10px);border:1px solid rgba(255,95,75,.45);border-radius:12px;padding:8px 18px;box-shadow:0 10px 30px rgba(0,0,0,.55)}
+#zombieHud.open{display:flex}
+.zstat{display:flex;flex-direction:column;align-items:center}
+.zstat b{font-size:15px;color:#fff;font-variant-numeric:tabular-nums}
+.zstat span{font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:#f3a399}
+.zstat.wave b{color:#ff6b52}
+.zstat.hp b{color:#7fd1a6}
+.zstat.pts b{color:#ffbf58}
+
+/* Bottom Weapon Bar */
+.hud-bottom{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;z-index:20;max-width:96vw}
+.weapons{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;background:var(--panel);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 10px 30px rgba(0,0,0,.45)}
+.wep{display:flex;align-items:center;gap:5px;padding:5px 9px;border-radius:7px;border:1px solid transparent;background:rgba(255,255,255,.04);color:var(--dim);cursor:pointer;font-size:11px;transition:all .1s}
+.wep:hover{background:rgba(255,255,255,.1);color:#fff}
+.wep.active{background:rgba(255,191,88,.22);border-color:var(--acc);color:#fff8e8;font-weight:700}
+.wep kbd{background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.18);border-radius:4px;padding:0 4px;font:700 10px monospace;color:#fff}
+.subhint{font-size:10px;color:rgba(235,242,250,.82);text-shadow:0 1px 3px #000;background:rgba(0,0,0,.4);padding:2px 10px;border-radius:99px}
+
+/* Slide-out Diagnostics Drawer */
+#drawer{position:fixed;top:0;right:0;width:min(680px,92vw);height:100vh;background:rgba(11,13,16,.96);border-left:1px solid var(--line);z-index:30;transform:translateX(100%);transition:transform .2s ease;display:flex;flex-direction:column;overflow:hidden;user-select:text}
+#drawer.open{transform:translateX(0)}
+#drawer header{padding:12px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+#drawer header h1{margin:0;font-size:13px;letter-spacing:.06em}
+#drawer header h1 span{color:var(--ok)}
+#drawer .body{flex:1;overflow:auto;padding:12px 16px 24px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(122px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin-bottom:12px}
+.c{background:var(--bg);padding:8px 10px;display:flex;flex-direction:column;gap:1px}
+.c b{font-size:14px;font-weight:600}
+.c span{color:var(--dim);font-size:9px;text-transform:uppercase;letter-spacing:.06em}
+.c i{color:#6a7685;font-size:9px;font-style:normal;word-break:break-all}
+h2{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin:14px 0 6px}
+table{width:100%;border-collapse:collapse;font-size:11px}
+th{text-align:left;color:var(--dim);font-weight:500;border-bottom:1px solid var(--line);padding:4px 6px}
+td{padding:3px 6px;border-bottom:1px solid #141a20;vertical-align:top}
+td.m{color:var(--ok);white-space:nowrap}
+td.n{text-align:right;color:#9aa5b1;white-space:nowrap}
+td.e{color:var(--bad);font-size:10px;word-break:break-all}
+em{font-style:normal;color:#6f7a87;font-size:9px;border:1px solid var(--line);border-radius:3px;padding:0 3px;margin-right:2px}
+#log{white-space:pre-wrap;color:#9fb0c4;font-size:10px;max-height:220px;overflow:auto;background:#07090c;border:1px solid var(--line);border-radius:6px;padding:8px;margin:0}
+.wrap{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px}
+
+/* Zombies 3D Signs, Interactive [E] Prompt, Hitmarker & Overrun Modal */
+#worldSigns{position:fixed;inset:0;pointer-events:none;z-index:15;overflow:hidden}
+.wsign{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-weight:800;letter-spacing:.05em;padding:3px 8px;border-radius:4px;background:rgba(7,14,22,.86);border-bottom:2px solid #76f4ff;color:#eef6ff;text-shadow:0 1px 2px #000;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+#hitmarker{position:fixed;top:50%;left:50%;width:26px;height:26px;transform:translate(-50%,-50%) scale(.85);pointer-events:none;z-index:22;opacity:0;transition:opacity .06s,transform .08s}
+#hitmarker.hit{opacity:1;transform:translate(-50%,-50%) scale(1);color:#fff}
+#hitmarker.kill{opacity:1;transform:translate(-50%,-50%) scale(1.28);color:#ff4f5e}
+#zombiePrompt{position:fixed;bottom:146px;left:50%;transform:translateX(-50%);z-index:21;display:none;flex-direction:column;align-items:center;gap:4px;padding:8px 16px;border-radius:9px;background:rgba(9,14,21,.9);border:1px solid rgba(110,255,196,.45);backdrop-filter:blur(8px);pointer-events:none;min-width:200px}
+#zombiePrompt.open{display:flex}
+#zombiePrompt.locked{border-color:rgba(255,184,108,.45)}
+#zombiePrompt .zp-title{font-size:13px;font-weight:700;color:#6effc4;letter-spacing:.04em}
+#zombiePrompt.locked .zp-title{color:#ffb86c}
+#zombiePrompt .zp-note{font-size:11px;color:#b2c0d0}
+#zombiePrompt .zp-bar{width:100%;height:4px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden;display:none}
+#zombiePrompt .zp-fill{height:100%;width:0%;background:#6effc4}
+#zombieOverrun{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(12,6,8,.76);backdrop-filter:blur(8px)}
+#zombieOverrun.open{display:flex}
+.overrun-card{background:rgba(16,18,24,.96);border:1px solid rgba(255,95,95,.45);border-radius:14px;padding:26px 32px;text-align:center;min-width:300px;box-shadow:0 18px 48px rgba(0,0,0,.6)}
+.overrun-card h2{font-size:22px;color:#ff6b78;letter-spacing:.1em;margin:0 0 6px}
+.overrun-card p{font-size:12px;color:#9aa8b8;margin:0 0 18px}
+.overrun-stats{display:flex;justify-content:center;gap:18px;margin-bottom:20px}
+.overrun-stats div{display:flex;flex-direction:column;gap:2px;padding:8px 14px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px}
+.overrun-stats b{font-size:18px;color:#eef2f7}
+.overrun-stats span{font-size:10px;color:var(--dim);text-transform:uppercase}
+.overrun-actions{display:flex;gap:10px;justify-content:center}
+</style>
+<script type="importmap">
+{"scopes":{"../aftershock-src/stage.js":{"../aftershock-src/spans.js":"./campus/spanBudget.mjs"}}}
+</script>
+<script>window.__probe=[];window.addEventListener("error",e=>window.__probe.push("win:"+e.message));window.addEventListener("unhandledrejection",e=>window.__probe.push("rej:"+(e.reason&&e.reason.message||e.reason)));</script>
+<link rel="stylesheet" href="./colossus/controls.css">
+<link rel="stylesheet" href="./colossus/guide.css">
+<link rel="stylesheet" href="./campus/visit.css">
+</head>
+<body>
+<canvas id="gl"></canvas>
+<section id="sceneStatus" role="status" aria-live="polite" aria-atomic="true">
+  <header><span>AFTERSHOCK</span><span id="sceneStep">01 / 04</span></header>
+  <strong id="sceneStage">正在启动 3D 画面</strong>
+  <div class="steps" aria-hidden="true"><i id="sceneBar"></i></div>
+  <small id="sceneHelp">首次加载需要一些时间，画面就绪后即可操作。</small>
+</section>
+<aside id="cityChart" aria-label="九区位置与冲击波">
+  <div class="chartHeader"><b id="districtId">B2</b><span id="districtName">中央城区</span><small>↑ N</small></div>
+  <canvas id="districtDiagram" width="248" height="216" title="展开九区地图 [F2]" aria-label="九宫格城市分区"></canvas>
+  <div id="districtData"></div>
+  <div id="streetStatus" hidden><span>本区行人 <b id="localPeople"></b></span><span>避险 <b id="localFlee"></b></span></div>
+  <button id="atlasToggle" type="button" title="展开九区地图" aria-controls="atlasPanel" aria-expanded="false"><svg width="15" height="13" viewBox="0 0 18 16" aria-hidden="true"><path d="M1 3 6 1 12 3 17 1V13L12 15 6 13 1 15Z M6 1V13 M12 3V15" stroke="currentColor" stroke-width="1.4" fill="none"/></svg>九区地图 <kbd>F2</kbd></button>
+</aside>
+<div id="navChip" hidden><div id="navDial"><svg viewBox="0 0 20 20"><path fill="currentColor" d="M10 1 18 18 10 14 2 18Z"/></svg></div><div><b id="navTarget"></b><small id="navDistance"></small></div></div>
+<section id="atlasPanel" role="dialog" aria-modal="true" tabindex="-1" aria-label="九区地图" hidden>
+  <div id="atlasSheet">
+    <header><div><b id="atlasName">MERIDIAN</b><span id="atlasExtent"></span></div><button id="atlasClose" type="button" aria-label="收起地图">收起 <kbd>Esc</kbd></button></header>
+    <div class="mapMain">
+      <div class="mapBody">
+        <div id="atlasTools" role="group" aria-label="查看街区">
+          <button type="button" id="atlasHere" title="放大到我的位置">我的位置</button>
+          <small id="atlasPlace"></small>
+          <div><button type="button" id="atlasOut" title="缩小（-）" aria-label="缩小">−</button><button type="button" id="atlasFit" title="恢复全图（0）" aria-label="恢复全图">1×</button><button type="button" id="atlasIn" title="放大（+）" aria-label="放大">+</button></div>
+        </div>
+        <canvas id="atlasCanvas" width="800" height="1000" aria-label="滚轮缩放，拖动街区，点击设定目的地"></canvas>
+        <div class="atlasLegend"><span>位置</span><span>行人</span><span>避险</span><span>受冲击</span><span>受损建筑</span><span id="atlasObserver" hidden>镜头</span></div>
+      </div>
+      <div class="mapDetails">
+        <div class="mapCaption">
+          <div role="group" aria-label="切换地图信息">
+            <button id="atlasLandmarks" aria-controls="atlasList" type="button" aria-pressed="true">九区地标</button>
+            <button id="atlasReport" aria-controls="atlasConditions" type="button" aria-pressed="false">街况</button>
+          </div><span>实时</span>
+        </div>
+        <div class="mapHint">选择地标或点击地图标记目的地</div>
+        <div id="atlasList"></div>
+        <div id="atlasConditions" hidden>
+          <div class="atlasTotals">
+            <div><small>全城行人</small><b id="atlasTotal">0</b></div>
+            <div><small>正在避险</small><b id="atlasFleeing">0</b></div>
+            <div><small>已起身</small><b id="atlasRecovered">0</b></div>
+          </div>
+          <div class="atlasReportTitle">受冲击原因 <small>本局次数</small></div>
+          <div id="atlasCauses"></div>
+          <button id="atlasLatest" type="button" disabled></button>
+          <p id="atlasNote"></p>
+        </div>
+        <div class="mapFooter"><span id="atlasInfo"></span><button type="button" id="unpinCity">清除标记</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+<section id="shiftDeck" aria-label="巨人操控">
+  <div class="shift-mode">
+    <svg viewBox="0 0 36 40" aria-hidden="true"><path fill="currentColor" d="M12 3 18 1l6 2 3 8-3 11-6 5-6-5-3-11Zm-3 20 7 6v8L1 31l2-4Zm18 0 6 4 2 4-15 6v-8Z"/><path fill="#18191c" d="M11 10 17 12l-1 3-4-1Zm14 0-1 4-4 1-1-3ZM14 20l2-2h4l2 2-4-1Z"/></svg>
+    <div><strong id="giantStatus">人类</strong><small>COLOSSUS <b>60 M</b></small></div>
+  </div>
+  <div class="giant-only readouts">
+    <div><b id="giantSpeed">0.0</b><small>米 / 秒</small></div>
+    <div><b id="giantStepCount">0</b><small>落脚次数</small></div>
+  </div>
+  <div id="shiftActions">
+    <button id="shiftBtn" disabled><kbd>I</kbd> <span id="shiftLabel">城市加载中</span></button>
+    <button id="birthEye" type="button" class="human-only" disabled aria-keyshortcuts="Shift+I" title="从人眼高度开始变身，全程可以看向四周"><kbd>Shift I</kbd> 第一人称变身</button>
+    <button id="quietGiant" type="button" class="human-only" hidden disabled aria-keyshortcuts="F4" title="直接变成 60 米巨人，保留周围建筑。移动或重踩后才产生破坏。"><kbd>F4</kbd> 无爆变身</button>
+    <button id="rumbleBtn" type="button" class="giant-only" aria-keyshortcuts="G" aria-pressed="false" disabled title="召唤 50 名同型巨人，5 排交错跟随。再次按 G 收回"><kbd>G</kbd> <span id="rumbleLabel">地鸣</span> <b>50</b></button>
+    <button id="formationBtn" type="button" class="giant-only" aria-keyshortcuts="PageDown" aria-pressed="false" hidden title="切换全队视角 · Q E 环视 · 滚轮缩放"><kbd>PgDn</kbd> <span id="formationLabel">全队</span></button>
+    <button id="viewColossus" class="giant-only" type="button" aria-keyshortcuts="C" aria-pressed="false" title="蓄力、核爆、变身后均可切换视角"><kbd>C</kbd> <span id="seeLabel">第一人称</span></button>
+    <button id="streetColossus" class="giant-only" type="button" title="变身时从街角观看爆炸，变身后在街边仰视巨人。Home 恢复" aria-pressed="false"><kbd>End</kbd> <span id="streetLabel">街景</span></button>
+    <button id="portraitColossus" class="giant-only" type="button" aria-pressed="false" aria-keyshortcuts="PageUp" title="正面特写 · Q E 环视，滚轮调节远近，再按 PageUp 返回"><kbd>PgUp</kbd> <span id="portraitLabel">特写</span></button>
+    <button id="gearToggle"><span id="gearLabel">武器栏</span></button>
+  </div>
+  <div class="guide">
+    <div class="human-only"><b>1,080 m</b> 冲击半径 · <kbd>WASD</kbd> 移动</div>
+    <div class="giant-only"><span id="perspective">第三人称</span> · <kbd>Shift</kbd> 冲锋 · <kbd>空格</kbd> 重踩</div>
+    <small class="giant-only"><kbd>← →</kbd> 转身<span class="third-only"> · <kbd>Q E</kbd> 环视 · 滚轮缩放</span> · <kbd>X</kbd> 重置</small>
+    <small class="human-only">点击画面控制视角 · <kbd>Esc</kbd> 暂停</small>
+  </div>
+</section>
+<div id="worldSigns"></div>
+
+<div id="crosshair">
+  <div class="reticle"></div>
+  <div id="aimDist">-- m</div>
+</div>
+<svg id="hitmarker" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+  <line x1="4" y1="4" x2="9" y2="9"/><line x1="20" y1="4" x2="15" y2="9"/>
+  <line x1="4" y1="20" x2="9" y2="15"/><line x1="20" y1="20" x2="15" y2="15"/>
+</svg>
+<div id="zombiePrompt">
+  <div class="zp-title" id="zpTitle">[E] Action</div>
+  <div class="zp-note" id="zpNote"></div>
+  <div class="zp-bar" id="zpBar"><div class="zp-fill" id="zpFill"></div></div>
+</div>
+<div id="zombieOverrun">
+  <div class="overrun-card">
+    <h2>OUTBREAK OVERRUN</h2>
+    <p>The horde overwhelmed the street.</p>
+    <div class="rec-best" id="zoNewBest" style="display:none">★ NEW MAP RECORD!</div>
+    <div class="overrun-stats">
+      <div><b id="zoWave">1</b><span>Wave</span></div>
+      <div><b id="zoKills">0</b><span>Kills</span></div>
+      <div><b id="zoPts">0</b><span>Points</span></div>
+    </div>
+    <div id="zoBestLine">Best on Map: Wave 1 · 0 Kills · 0 PTS</div>
+    <div class="overrun-actions">
+      <button class="btn on" id="btnOverrunRetry">Play Again [X]</button>
+      <button class="btn" id="btnOverrunSandbox">Return to Sandbox</button>
+    </div>
+  </div>
+</div>
+
+<div id="zombieRadarWrap">
+  <canvas id="zombieRadar" width="164" height="164"></canvas>
+  <div class="radar-legend">⚡ Power · ★ Gale · ◆ Vesper · ● Zombie</div>
+</div>
+
+<div class="hud-top">
+  <div class="bar-wrap">
+    <div class="bar">
+      <span class="brand">AFTERSHOCK <span>COLOSSUS</span></span>
+      <select id="mapSelect" title="切换离线地图">
+        <option value="103">中山大学南校园</option>
+        <option value="2">Meridian</option>
+        <option value="102">Miami</option>
+        <option value="4">Riptide</option>
+        <option value="5">Capsize</option>
+        <option value="101">Sweet Hollow</option>
+        <option value="100">Twin Spires</option>
+      </select>
+      <button class="btn" id="btnZombies" title="Toggle Sandbox / Zombies Mode">Sandbox</button>
+      <button class="btn" id="btnCampaign" title="Dead Air Story & Heist Campaign">Campaign</button>
+      <button class="btn on" id="btnMode" title="Toggle Fly / Walk (F)">Fly [F]</button>
+      <button class="btn" id="btnNight" title="Toggle Day / Night (N)">Day [N]</button>
+      <button class="btn" id="btnActions" title="Vehicles, Weather, Demolition & Tools">Actions ▾</button>
+      <button class="btn" id="btnMenu" title="Settings, Controls & Records (Esc)">Menu [Esc]</button>
+    </div>
+    <div id="actionsMenu">
+      <div class="act-group">
+        <div class="act-label">Vehicles & Map Events</div>
+        <div class="act-row">
+          <button class="btn" id="btnDozer" title="Summon / Exit Bulldozer or Car (B)">Dozer [B]</button>
+          <button class="btn" id="btnHeli" title="Board / Eject Rescue 41 Helicopter (H)">Heli [H]</button>
+          <button class="btn" id="btnJet" title="Fighter Jet Sortie / Pool Breach (J)">Jet [J]</button>
+          <button class="btn" id="btnDemo" title="Controlled Demolition / Breach Dam / Sink Ship (K)">Demo [K]</button>
+          <button class="btn" id="btnDetonate" title="Detonate C4 Charges (E)">Det [E]</button>
+        </div>
+      </div>
+      <div class="act-group">
+        <div class="act-label">Atmosphere, Camera & View</div>
+        <div class="act-row">
+          <button class="btn" id="btnStorm" title="Toggle Rain & Storm (R)">Clear [R]</button>
+          <button class="btn" id="btnFlashlight" title="Toggle Player Flashlight (L)">Flashlight [L]</button>
+          <button class="btn" id="btnSlow" title="Toggle Slow-Motion Bullet Time (T)">1x [T]</button>
+          <button class="btn" id="btnView" title="Cycle Curated Scenic Viewpoints (M)">View [M]</button>
+          <button class="btn" id="btnLoads" title="Toggle Structural Load X-Ray (V)">Loads [V]</button>
+        </div>
+      </div>
+      <div class="act-group">
+        <div class="act-label">World & Diagnostics</div>
+        <div class="act-row">
+          <button class="btn" id="btnReset" title="Reset Map (X)">Reset [X]</button>
+          <button class="btn" id="btnLoadGlb" title="Import a custom .glb car model from disk">+ GLB Car</button>
+          <button class="btn" id="btnInspector" title="Toggle Engine Inspector">Inspector</button>
+          <input type="file" id="glbFileInput" accept=".glb" style="display:none">
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="stats">
+    <div class="stat"><b id="stSlabs">0</b><span>Slabs</span></div>
+    <div class="stat"><b id="stLoose">0</b><span>Debris</span></div>
+    <div class="stat opt"><b id="stAwake">0</b><span>Awake</span></div>
+    <div class="stat"><b id="stRemoved">0%</b><span>Destroyed</span></div>
+    <div class="stat opt"><b id="stFx">0</b><span>FX / Shots</span></div>
+    <div class="stat"><b id="stFps">--</b><span>FPS</span></div>
+  </div>
+</div>
+
+<div id="pauseModal">
+  <div class="pause-card">
+    <div class="pause-head">
+      <h2>AFTERSHOCK <span>COLOSSUS</span> · MENU</h2>
+      <button class="btn on" id="btnResumeGame">Resume [Esc]</button>
+    </div>
+    <div class="pause-tabs">
+      <button class="ptab active" id="tabSettings">Settings</button>
+      <button class="ptab" id="tabCampaign">Campaign</button>
+      <button class="ptab" id="tabGarage">GLB Garage</button>
+      <button class="ptab" id="tabControls">Controls</button>
+      <button class="ptab" id="tabRecords">Zombies Records</button>
+    </div>
+    <div class="pause-body">
+      <div class="ppane active" id="paneSettings">
+        <div class="set-row">
+          <label for="setFov">Field of View (FOV)</label>
+          <div class="set-ctrl">
+            <input type="range" id="setFov" min="55" max="110" step="1" value="60">
+            <span class="set-val" id="valFov">60°</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <label for="setSens">Mouse Sensitivity</label>
+          <div class="set-ctrl">
+            <input type="range" id="setSens" min="0.3" max="2.5" step="0.05" value="1.0">
+            <span class="set-val" id="valSens">1.00×</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <label for="setEffectVolume">环境与动作音效</label>
+          <div class="set-ctrl">
+            <input type="range" id="setEffectVolume" min="0" max="100" step="1" value="100">
+            <span class="set-val" id="valEffectVolume">100%</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <label for="setCueVolume">变身与地鸣音乐</label>
+          <div class="set-ctrl">
+            <input type="range" id="setCueVolume" min="0" max="100" step="1" value="75">
+            <span class="set-val" id="valCueVolume">75%</span>
+          </div>
+        </div>
+        <div class="set-toggles">
+          <button class="btn" id="btnInvertY">Invert Y: OFF</button>
+          <button class="btn on" id="btnShadows">Shadows: ON</button>
+          <button class="btn on" id="btnBloom">HDR Bloom: ON</button>
+          <button class="btn on" id="btnReflections">Reflections: ON</button>
+          <button class="btn on" id="btnDynLights">Dynamic Lights: ON</button>
+          <button class="btn on" id="btnGlbCars">HD GLB Cars: ON</button>
+          <button class="btn on" id="btnAudio">Audio: ON</button>
+          <button class="btn on" id="btnShowHint">Top Hint: ON</button>
+        </div>
+        <div class="set-footer">
+          <button class="btn" id="btnMenuLoadGlb">+ Import Custom .glb Car</button>
+          <button class="btn" id="btnResetSettings">Reset Defaults</button>
+        </div>
+      </div>
+
+      <div class="ppane" id="paneCampaign">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div class="camp-chapters" id="campaignChapters"></div>
+          <button class="btn on" id="btnDailyJob">★ Daily Challenge</button>
+        </div>
+        <div class="camp-list" id="campaignList"></div>
+      </div>
+
+      <div class="ppane" id="paneGarage">
+        <div class="gar-grid">
+          <div class="gar-field"><label for="garSport">Sport Traffic</label><select id="garSport"></select></div>
+          <div class="gar-field"><label for="garPatrol">Patrol Traffic</label><select id="garPatrol"></select></div>
+          <div class="gar-field"><label for="garTruck">Truck Traffic</label><select id="garTruck"></select></div>
+          <div class="gar-field"><label for="garDriven">Drivable Car [B]</label><select id="garDriven"></select></div>
+        </div>
+        <div class="set-row">
+          <label for="garScale">Vehicle Scale</label>
+          <div class="set-ctrl">
+            <input type="range" id="garScale" min="0.7" max="1.4" step="0.05" value="1.0">
+            <span class="set-val" id="valGarScale">1.00×</span>
+          </div>
+        </div>
+        <div class="set-row">
+          <label for="garYaw">Heading Yaw Fix</label>
+          <div class="set-ctrl">
+            <select id="garYaw">
+              <option value="0">0° (Default)</option>
+              <option value="90">+90°</option>
+              <option value="-90">-90°</option>
+              <option value="180">180°</option>
+            </select>
+          </div>
+        </div>
+        <div class="set-row">
+          <label>Paint Tint</label>
+          <div class="gar-tints" id="garTints"></div>
+        </div>
+        <div class="gar-field">
+          <label>Saved Custom .glb Models (IndexedDB)</label>
+          <div class="gar-saved" id="garSavedList"></div>
+        </div>
+        <div class="set-footer">
+          <button class="btn" id="btnGarImport">+ Import .glb to Garage</button>
+          <button class="btn" id="btnGarReset">Reset Garage</button>
+        </div>
+      </div>
+
+      <div class="ppane" id="paneControls">
+        <div class="ctrl-box">
+          <h3>60 米巨人 · 南校园 / Meridian / Twin Spires</h3>
+          <div><b>I</b> 全景变身 / 解除　<b>Shift + I</b> 第一人称变身　<b>C</b> 变身中和变身后切换视角　<b>空格</b> 重踩</div>
+          <div><b>WASD</b> 移动　<b>Shift</b> 冲锋　<b>鼠标 / 方向键</b> 转身和俯仰</div>
+          <div><b>右键拖动 / Q E</b> 环视　<b>滚轮</b> 远近　<b>Home</b> 镜头归位　<b>X</b> 重置</div>
+          <div><b>PageUp</b> 正面特写，重踩和冲锋时跟随头部，再按一次返回。</div>
+          <div><b>G</b> 地鸣 · 召唤或收回 5 排共 50 名巨人　<b>PgDn</b> 切换全队视角</div>
+          <div>核爆自动慢放，约 9 秒后可行动。变身时按 <b>End</b> 看街角视角，再按一次返回。<b>Settings</b> 可调节变身与地鸣音乐。</div>
+          <div>右上图标出位置、朝向和冲击波。百分比是各区原建筑已脱落或被破坏的体积占比。</div>
+          <div><b>F2</b> 九区地图，按 <b>1–9</b> 选择地标，点击地图可设路标。按 <b>Backspace</b> 清除。</div>
+          <div>九区相连，核爆从当前位置扩散至 <b>1,080 米</b>。人形按 <b>F</b> 飞行，再按一次就地降落。</div>
+        </div>
+        <div class="ctrl-grid">
+          <div class="ctrl-box">
+            <h3>Movement & Camera</h3>
+            <div><b>WASD</b> Move / Strafe</div>
+            <div><b>Space / C</b> Ascend / Descend (Jump in Walk)</div>
+            <div><b>Shift</b> Boost / Sprint</div>
+            <div><b>F / N / R / T</b> Fly, Night, Storm, Slow-Mo</div>
+            <div><b>L / M / V / U</b> Flashlight, Landmarks, X-Ray, Grapple</div>
+          </div>
+          <div class="ctrl-box">
+            <h3>Sandbox & Vehicles</h3>
+            <div><b>1-9, Z, 0, P, G, K</b> Select Tools</div>
+            <div><b>Tab</b> Cycle Rocket / Build Material</div>
+            <div><b>LMB / RMB</b> Fire / Secondary (C4, Grab, Portal)</div>
+            <div><b>B / H / J / Y</b> Dozer/Car, Heli, Jet, Wrecking Ball</div>
+            <div><b>X</b> Reset Map · <b>Drop .glb</b> Custom Car</div>
+          </div>
+        </div>
+        <div class="ctrl-box">
+          <h3>Zombies / Outbreak Survival</h3>
+          <div><b>LMB / RMB</b> Shoot / Aim · <b>R</b> Reload · <b>Q</b> Swap Weapon · <b>E</b> Buy / Power / Revive · <b>V</b> Knife · <b>G</b> Grenade · <b>5</b> Stasis</div>
+        </div>
+      </div>
+
+      <div class="ppane" id="paneRecords">
+        <table>
+          <thead><tr><th>Map</th><th>Best Wave</th><th>Best Kills</th><th>Best Points</th><th>Runs</th></tr></thead>
+          <tbody id="recordsBody"></tbody>
+        </table>
+        <div class="set-footer">
+          <span style="font-size:10px;color:var(--dim)">Saved automatically in browser localStorage.</span>
+          <button class="btn" id="btnClearRecords">Clear Records</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="storyBeacon"><div class="sb-dia"></div><div id="sbLabel">Target</div></div>
+<div id="storyHud">
+  <div class="sh-top"><span id="shTitle">Mission</span><span id="shStep">Step 1/3</span><span id="shTimer">50.0s</span></div>
+  <div id="shGoal">Objective</div>
+  <div id="shHint"></div>
+  <div id="shScanBar"><div id="shScanFill"></div></div>
+  <button class="btn" id="btnStoryAbort" style="margin-top:2px">Abort Mission</button>
+</div>
+<div id="storyResult">
+  <div class="overrun-card">
+    <h2 id="srTitle">MISSION COMPLETE</h2>
+    <p id="srSub"></p>
+    <div class="overrun-stats">
+      <div><b id="srTime">0.0s</b><span>Time</span></div>
+      <div><b id="srPar">0s</b><span>Par</span></div>
+      <div><b id="srStars">★★★</b><span>Rating</span></div>
+    </div>
+    <div class="overrun-actions">
+      <button class="btn on" id="btnStoryNext">Next Mission</button>
+      <button class="btn" id="btnStoryRetry">Retry</button>
+      <button class="btn" id="btnStorySelect">Campaign</button>
+    </div>
+  </div>
+</div>
+
+<div id="hint">Click canvas to lock · LMB fire / RMB secondary · WASD move · 1-9,Z,0,P,G weapons · Tab variant · M view · T slow-mo · H heli · B dozer · U grapple</div>
+<div id="toast"></div>
+
+<div class="hud-bottom">
+  <div id="zombieHud">
+    <div class="zstat wave"><b id="zWave">Wave 1</b><span>Outbreak</span></div>
+    <div class="zstat hp"><b id="zHp">100</b><span>Health</span></div>
+    <div class="zstat"><b id="zAmmo">-- / --</b><span id="zGun">Weapon</span></div>
+    <div class="zstat pts"><b id="zPts">500</b><span>Points</span></div>
+    <div class="zstat"><b id="zAlive">0</b><span>Zombies</span></div>
+  </div>
+  <div class="variants" id="variantBar"></div>
+  <div class="weapons" id="weaponBar"></div>
+  <div class="subhint" id="weaponDesc">Impact rocket — Left-click to launch, right-click to detonate charges.</div>
+</div>
+
+<aside id="drawer">
+  <header>
+    <h1>Engine Inspector <span>·</span> <span id="count">–</span> tools</h1>
+    <button class="btn" id="btnCloseDrawer">Close</button>
+  </header>
+  <div class="body">
+    <div class="grid" id="cards"></div>
+    <h2>Live Log</h2>
+    <pre id="log"></pre>
+    <h2>Passes</h2><div class="wrap"><table>
+      <thead><tr><th>tool</th><th>label</th><th></th><th>n</th><th>targets</th><th></th></tr></thead>
+      <tbody id="passlist"></tbody></table></div>
+    <h2>Tools</h2><div class="wrap"><table>
+      <thead><tr><th>tool</th><th>descriptors</th><th>passes</th><th>tables</th><th>tex</th><th>fns</th><th>shader</th><th></th></tr></thead>
+      <tbody id="tools"></tbody></table></div>
+    <h2>Failed / missing</h2><table><tbody id="bad"></tbody></table>
+  </div>
+</aside>
+
+<script type="module" src="./main.js?v=colossus-1" onerror="document.getElementById('sceneStage').textContent='游戏文件加载失败';document.getElementById('sceneHelp').textContent='请确认本地游戏服务正在运行，然后按 Ctrl + F5 重新加载。'"></script>
+</body></html>

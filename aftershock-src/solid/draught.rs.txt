@@ -1,0 +1,259 @@
+// Exact double-precision walk over a dense suspension of dust fronts.
+// Rebuild from this folder with Rust 1.100 and wasm32-unknown-unknown.
+// rustc draught.rs.txt --crate-name draught --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -C target-feature=+simd128 -o draught.wasm
+// python3 -c 'import base64; print("export const breeze="+chr(34)+base64.b64encode(open("draught.wasm","rb").read()).decode()+chr(34)+";")' > draughtCode.js
+#![no_std]
+#![allow(static_mut_refs)]
+use core::arch::wasm32::*;
+#[panic_handler]
+fn halt(_: &core::panic::PanicInfo<'_>) -> ! {
+    unreachable()
+}
+
+const MAX: usize = 32768;
+const OUTPUT: usize = 512;
+#[no_mangle]
+pub static mut FRONTS: [[f64; 16]; MAX] = [[0.; 16]; MAX];
+#[no_mangle]
+pub static mut JETS: [[f64; 12]; MAX] = [[0.; 12]; MAX];
+#[no_mangle]
+pub static mut OUT: [[f64; 12]; OUTPUT] = [[0.; 12]; OUTPUT];
+static mut TURNS: [[f64; 3]; MAX] = [[0.; 3]; MAX];
+static mut ORDER: [u32; MAX] = [0; MAX];
+static mut HASH: [(u32, u32); MAX * 4] = [(0, 0); MAX * 4];
+static mut EPOCH: u32 = 0;
+#[link(wasm_import_module="env")]
+extern "C" {
+    fn turnSin(a: f64) -> f64;
+    fn turnCos(a: f64) -> f64;
+    fn turnAtan(y: f64, x: f64) -> f64;
+}
+
+#[inline(always)]
+fn sqrt(a: f64) -> f64 {
+    f64x2_extract_lane::<0>(f64x2_sqrt(f64x2_splat(a)))
+}
+#[inline(always)]
+fn min(a: f64, b: f64) -> f64 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+#[inline(always)]
+fn max(a: f64, b: f64) -> f64 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+// Ascending source identifiers are not a licence to change the
+// accumulation order. Keep the first source in each occupied cell.
+#[inline(always)]
+unsafe fn merge(i: usize, j: usize) {
+    let a = JETS.get_unchecked_mut(i).as_mut_ptr();
+    let b = JETS.get_unchecked(j).as_ptr();
+    let ar = *a.add(3);
+    let br = *b.add(3);
+    let av = ar * ar * ar;
+    let bv = br * br * br;
+    let ma = av * (0.01 + *a.add(8) + *a.add(9) + *a.add(10));
+    let mb = bv * (0.01 + *b.add(8) + *b.add(9) + *b.add(10));
+    let t = mb / (ma + mb);
+    let x = *a - *b;
+    let y = *a.add(1) - *b.add(1);
+    let z = *a.add(2) - *b.add(2);
+    let radius = min(
+        7.,
+        sqrt(ar * ar + (br * br - ar * ar) * t + 1.84 * t * (1. - t) * (x * x + y * y + z * z)),
+    );
+    let iv = 1. / (radius * radius * radius);
+    let m = f64x2_splat(t);
+    for k in [0, 4, 6] {
+        let p = v128_load(a.add(k).cast());
+        let q = v128_load(b.add(k).cast());
+        v128_store(a.add(k).cast(), f64x2_add(p, f64x2_mul(f64x2_sub(q, p), m)));
+    }
+    *a.add(2) += (*b.add(2) - *a.add(2)) * t;
+    *a.add(3) = radius;
+    let p = f64x2_mul(v128_load(a.add(8).cast()), f64x2_splat(av));
+    let q = f64x2_mul(v128_load(b.add(8).cast()), f64x2_splat(bv));
+    v128_store(a.add(8).cast(), f64x2_mul(f64x2_add(p, q), f64x2_splat(iv)));
+    *a.add(10) = (*a.add(10) * av + *b.add(10) * bv) * iv;
+    *a.add(11) += (*b.add(11) - *a.add(11)) * t;
+}
+#[inline(always)]
+fn floor(a: f64) -> i32 {
+    f64x2_extract_lane::<0>(f64x2_floor(f64x2_splat(a))) as i32
+}
+#[no_mangle]
+pub unsafe extern "C" fn mix(mut n: usize) -> usize {
+    if n > MAX {
+        return 0;
+    }
+    let mut scale = 0.85;
+    let mut first = true;
+    while n > OUTPUT {
+        let shift = (4 * n - 1).leading_zeros();
+        let mask = (1usize << (32 - shift)) - 1;
+        let mut used = 0;
+        EPOCH = EPOCH.wrapping_add(65536);
+        if EPOCH == 0 {
+            HASH.fill((0, 0));
+            EPOCH = 65536;
+        }
+        let stamp = EPOCH;
+        for k in 0..n {
+            let j = if first {
+                k
+            } else {
+                *ORDER.get_unchecked(k) as usize
+            };
+            let p = JETS.get_unchecked(j);
+            let oct = if scale < 3. {
+                (p[4] < 0.) as i32 + 2 * ((p[5] < 0.) as i32) + 4 * ((p[6] < 0.) as i32)
+            } else {
+                0
+            };
+            let x = floor(p[0] / scale);
+            let y = floor(p[1] / scale);
+            let z = floor(p[2] / scale);
+            let key = (x + 256 * (z + 512 * (y + 128 * oct))) as u32;
+            let mut slot = (key.wrapping_mul(0x9e3779b1) >> shift) as usize;
+            loop {
+                let (other, word) = *HASH.get_unchecked(slot);
+                if word >> 16 != stamp >> 16 {
+                    *HASH.get_unchecked_mut(slot) = (key, stamp | j as u32);
+                    *ORDER.get_unchecked_mut(used) = j as u32;
+                    used += 1;
+                    break;
+                }
+                if other == key {
+                    merge((word & 65535) as usize, j);
+                    break;
+                }
+                slot = (slot + 1) & mask;
+            }
+        }
+        n = used;
+        first = false;
+        scale *= 1.69;
+    }
+    for t in 0..n {
+        let j = if first {
+            t
+        } else {
+            *ORDER.get_unchecked(t) as usize
+        };
+        *OUT.get_unchecked_mut(t) = *JETS.get_unchecked(j);
+    }
+    n
+}
+
+#[inline(always)]
+unsafe fn rotation(idx: usize, side: f64, dy: f64, limit: f64, aim: f64) -> (f64, f64) {
+    // turnSin(x) <= x and turnCos(x) >= 1 - x²/2 over the launch range.
+    // Preserve the platform atan2 in the narrow ambiguous region.
+    if limit == 0.
+        || aim == 0. && dy >= 0.
+        || aim >= 0. && aim < 1.4 && dy >= 0. && dy * (1. - 0.5 * aim * aim) > side * aim + 1e-12
+    {
+        return (1., 0.);
+    }
+    let u = aim - limit;
+    let cap = if u >= 0. {
+        dy < u * side - 1e-12
+    } else {
+        u > -0.12 && dy * (1. - 0.5 * u * u) < u * side - 1e-12
+    };
+    let angle = if cap {
+        limit
+    } else {
+        min(max(0., aim - turnAtan(dy, side)), limit)
+    };
+    if angle == 0. {
+        return (1., 0.);
+    }
+    let cache = TURNS.get_unchecked_mut(idx);
+    if cache[0] != angle {
+        cache[0] = angle;
+        cache[1] = turnCos(angle);
+        cache[2] = turnSin(angle);
+    }
+    (cache[1], cache[2])
+}
+#[no_mangle]
+pub unsafe extern "C" fn advance(mut n: usize, mut queued: usize, dt: f64) -> u32 {
+    // One parcel can release at most once per update. Reject oversized
+    // inputs before touching either buffer, so fallback needs no recovery.
+    if n > MAX || queued > MAX - n {
+        return u32::MAX;
+    }
+    for i in (0..n).rev() {
+        let p = FRONTS.get_unchecked_mut(i);
+        p[8] += dt;
+        let age = p[8];
+        let progress = age / p[7];
+        let strength = p[13];
+        let swell = p[11];
+        let dx = p[3];
+        let dy = p[4];
+        let dz = p[5];
+        let speed = sqrt(dx * dx + dz * dz);
+        let drag = 1. / (1. + dt * (0.221 + 0.31 * progress + 0.22 * (1. - strength)));
+        let aim = p[12] * min(1., max(0., progress * 1.78 - 0.098));
+        let limit = dt * (0.46 + 0.62 * swell) * strength;
+        let (c, s) = rotation(i, max(0.001, speed), dy, limit, aim);
+        let scale = if speed > 0.0001 {
+            max(0., c - s * dy / speed) * drag
+        } else {
+            0.
+        };
+        p[3] = dx * scale;
+        p[5] = dz * scale;
+        p[4] = (c * dy + s * speed) * drag - dt * (0.14 + 0.83 * progress + 0.41 * (1. - strength));
+        p[0] += p[3] * dt;
+        p[2] += p[5] * dt;
+        p[1] += p[4] * dt;
+        if p[1] < 0.41 {
+            p[1] = 0.41;
+            p[4] = max(0., -p[4] * 0.29);
+        }
+        if progress < 1. && age < p[9] {
+            continue;
+        }
+        let f = min(1., progress);
+        p[9] = age + 0.094 + (swell - 0.71) * 0.069;
+        let size = min(6.82, p[6] * (0.824 + f * 1.51 * swell));
+        let amount = f * f * (3. - 2. * f);
+        let density = p[14] * (amount - p[15]) / (size * size * size);
+        p[15] = amount;
+        if p[0] >= -91. && p[0] <= 91. && p[2] >= -186. && p[2] <= 93. && p[1] <= 79. {
+            *JETS.get_unchecked_mut(queued) = [
+                p[0],
+                max(0.38, p[1]),
+                p[2],
+                size,
+                p[3] * 0.743,
+                p[4] * 0.819,
+                p[5] * 0.743,
+                0.56,
+                density,
+                0.,
+                0.006,
+                p[10] * (1. - f),
+            ];
+            queued += 1;
+        }
+        if f >= 1. {
+            n -= 1;
+            if i < n {
+                FRONTS[i] = FRONTS[n];
+            }
+        }
+    }
+    ((queued as u32) << 16) | (n as u32)
+}

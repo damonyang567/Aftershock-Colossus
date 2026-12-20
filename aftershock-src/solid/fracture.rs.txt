@@ -1,0 +1,172 @@
+// Complementary cuts on a local lattice, evaluated in the same order as
+// fracture.js. No relaxed math: a boundary can decide the next collision.
+// rustc fracture.rs.txt --crate-name fracture --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -C target-feature=+simd128 -o fracture.wasm
+// python3 -c 'import base64; print("export const fractureData="+chr(34)+base64.b64encode(open("fracture.wasm","rb").read()).decode()+chr(34)+";")' > fractureData.js
+#![no_std]
+#![allow(static_mut_refs)]
+#[panic_handler]
+fn halt(_: &core::panic::PanicInfo<'_>) -> ! {core::arch::wasm32::unreachable()}
+
+const N: usize = 32768;
+const IN: usize = 8192;
+#[derive(Clone,Copy)]
+#[repr(C)]
+pub struct Span { p:[f64;6], mat:u32, from:u32 }
+const EMPTY:Span=Span{p:[0.;6],mat:0,from:0};
+const CHANGED:u32=1<<30;
+#[no_mangle] pub static mut STOCK:[Span;IN]=[EMPTY;IN];
+#[no_mangle] pub static mut LOAD:[Span;N]=[EMPTY;N];
+#[no_mangle] pub static mut KEYS:[u32;N]=[0;N];
+#[no_mangle] pub static mut ENDS:[u32;3]=[0;3];
+static mut WORK:[Span;128]=[EMPTY;128];
+static mut HALF:[u8;N]=[0;N];
+static mut HEAD:[u32;N*2]=[0;N*2];
+static mut NEXT:[u32;N]=[0;N];
+static mut TO:[u32;N]=[0;N];
+static mut USED:[u8;N]=[0;N];
+#[link(wasm_import_module="env")]
+extern "C" {fn stock_match(a:u32,b:u32)->i32;}
+#[inline(always)]
+fn floor(x:f64)->f64{
+ use core::arch::wasm32::{f64x2_extract_lane,f64x2_floor,f64x2_splat};
+ f64x2_extract_lane::<0>(f64x2_floor(f64x2_splat(x)))
+}
+#[inline(always)]
+fn hash(x:i32,y:i32,z:i32)->f64{
+ let mut a=(x as u32).wrapping_mul(1597334677)^(y as u32).wrapping_mul(3812015801)^(z as u32).wrapping_mul(2798796415);
+ a=(a^(a>>16)).wrapping_mul(2246822519);
+ a=(a^(a>>13)).wrapping_mul(3266489917);
+ (a^(a>>16)) as f64*(1./4294967296.)
+}
+#[inline(always)]
+fn key(p:&[f64;6],m:u32,j:usize,u:usize,v:usize)->u32{
+ let a=(p[u]*8.) as i32 as u32;
+ let b=(p[u+3]*8.) as i32 as u32;
+ let c=(p[v]*8.) as i32 as u32;
+ let d=(p[v+3]*8.) as i32 as u32;
+ let e=(p[j]*8.) as i32 as u32;
+ let h=a.wrapping_mul(19349663)^b.wrapping_mul(78466907)^c.wrapping_mul(83492791)^d.wrapping_mul(87119917)^e.wrapping_mul(73856093)^m.wrapping_mul(92388731);
+ h^(h>>13)
+}
+// Rebuild an ordered face table on each axis. Stock annotations are
+// immutable JS values. Only ask the owner to compare two distinct
+// annotated runs after proving that their geometry can be joined.
+unsafe fn join(a:usize,b:usize,j:usize,u:usize,v:usize,tagged:bool)->usize{
+ let size=(2*(b-a)).max(128).next_power_of_two();
+ HEAD[..size].fill(0);
+ for i in (a..b).rev(){
+  let s=&LOAD[KEYS[i] as usize];
+  let slot=key(&s.p,s.mat,j,u,v) as usize&(size-1);
+  NEXT[i]=HEAD[slot];HEAD[slot]=(i+1) as u32;
+  TO[i]=0; USED[i]=0;
+ }
+ let mut have=false;
+ for i in a..b{
+  let s=&LOAD[KEYS[i] as usize];let p=&s.p;
+  let slot=key(p,s.mat,j+3,u,v) as usize&(size-1);
+  let mut k=HEAD[slot];
+  while k!=0{
+   let at=(k-1)as usize;let t=&LOAD[KEYS[at]as usize];let q=&t.p;
+   if USED[at]==0&&p[j+3]==q[j]&&p[u]==q[u]&&p[v]==q[v]&&p[u+3]==q[u+3]&&p[v+3]==q[v+3]&&s.mat==t.mat{
+    let left=s.from&!CHANGED;let right=t.from&!CHANGED;
+    if !tagged||left==right||stock_match(left,right)!=0{
+     TO[i]=k;USED[at]=1;have=true;break;
+    }
+   }
+   k=NEXT[at];
+  }
+ }
+ if !have{return b}
+ let mut left=a;
+ for i in a..b{
+  if USED[i]!=0{continue}
+  let index=KEYS[i]as usize;
+  let mut k=TO[i];
+  if k!=0{
+   while TO[k as usize-1]!=0{k=TO[k as usize-1]}
+   LOAD[index].p[j+3]=LOAD[KEYS[k as usize-1]as usize].p[j+3];
+   LOAD[index].from|=CHANGED;
+  }
+  NEXT[left]=index as u32;left+=1;
+ }
+ KEYS[a..left].copy_from_slice(&NEXT[a..left]);
+ left
+}
+
+#[inline(always)]
+unsafe fn keep(k:usize,tag:usize,s:Span){
+ LOAD[k]=s;HALF[k]=tag as u8;
+}
+#[no_mangle]
+pub unsafe extern "C" fn fracture(n:usize,seed:f64,detail:f64,nx:f64,ny:f64,nz:f64,offset:f64,
+ p:f64,flat:i32,strip:f64,tagged:i32)->i32{
+ if n>IN{return 0}
+ let normal=[nx,ny,nz];
+ let mut count=0;let mut turns=0;
+ let s0=seed as i64 as i32;
+ // Persist only the open branch, not the entire binary tree.
+ for source in (0..n).rev(){
+  let mut depth=1;WORK[0]=STOCK[source];
+  while depth!=0{
+   if count+2>N{return 0}
+   depth-=1;
+   let mut a=WORK[depth];let q=a.p;
+   let x=(q[0]+q[3])*0.5;let y=(q[1]+q[4])*0.5;let z=(q[2]+q[5])*0.5;
+   let dx=q[3]-q[0];let dy=q[4]-q[1];let dz=q[5]-q[2];
+   let t=x*nx+y*ny+z*nz-offset;
+   let wx=(dx*nx).abs();let wy=(dy*ny).abs();let wz=(dz*nz).abs();
+   let width=if a.mat!=11&&a.mat!=29&&a.mat!=24{strip}else{0.};
+   let reach=(wx+wy+wz)*0.5+p*0.77+width*1.66;
+   if a.mat==11&&dy==1.&&(dx==1.||dz==1.)&&dx+dz>12.{
+    let k=if dx>dz{0}else{2};let mid=if k==0{x}else{z};
+    let cross=if normal[k].abs()>0.01{mid-t/normal[k]}else{1.0e6};
+    if cross>q[k]&&cross<q[k+3]{
+     let r=hash((q[0]+seed)as i64 as i32,q[1]as i32,q[2]as i32);
+     let v=cross+(if r<0.5{-1.}else{1.})*(0.123+(r-0.5).abs()*0.893)*80.;
+     let l=floor(v);let cut=if v-l>=0.5{l+1.}else{l};
+     let side=(normal[k]<0.)as usize;
+     if cut<=q[k]{keep(count,1-side,a)}
+     else if cut>=q[k+3]{keep(count,side,a)}
+     else{
+      a.from|=CHANGED;let mut b=a;a.p[k+3]=cut;b.p[k]=cut;
+      keep(count,side,a);count+=1;keep(count,1-side,b)
+     }
+     count+=1;continue;
+    }
+   }
+   if t.abs()>reach{keep(count,(t>0.)as usize,a);count+=1;continue}
+   let step=if turns<5000{detail}else{detail*3.};turns+=1;
+   let kx=if dx<=step{0.}else{wx};let ky=if dy<=step{0.}else{wy};let kz=if dz<=step{0.}else{wz};
+   let k=if kx>=ky&&kx>=kz{0}else if ky>=kz{1}else{2};
+   if kx+ky+kz<step*0.18||turns>18000{
+    let i=x as i32;let j=y as i32;let l=z as i32;
+    let noise=if flat!=0{0.}else{
+     (hash(s0.wrapping_add(i>>3),j>>3,l>>3)-0.5)*p+
+     (hash(i>>1,s0.wrapping_add(j>>1),l>>1)-0.5)*0.54*p
+    };
+    let erode=width!=0.&&(t-noise).abs()<width*(0.58+hash((i>>4).wrapping_sub(s0),j>>3,l>>4)*0.87);
+    keep(count,if erode{2}else{(t>noise)as usize},a);
+    count+=1;continue;
+   }
+   let at=floor((q[k]+q[k+3])*0.5);
+   if at<=q[k]||at>=q[k+3]{keep(count,(t>0.)as usize,a);count+=1;continue}
+   if depth+2>WORK.len(){return 0}
+   a.from|=CHANGED;let mut hi=a;
+   a.p[k+3]=at;hi.p[k]=at;WORK[depth]=a;WORK[depth+1]=hi;depth+=2;
+  }
+ }
+ let mut off=0;
+ for part in 0..3{
+  let start=off;
+  for i in 0..count{
+   if HALF[i]==part{KEYS[off]=i as u32;off+=1;}
+  }
+  if part<2&&off-start>66{
+   off=join(start,off,0,1,2,tagged!=0);
+   off=join(start,off,2,0,1,tagged!=0);
+   off=join(start,off,1,2,0,tagged!=0);
+  }
+  ENDS[part as usize]=off as u32;
+ }
+ 1
+}

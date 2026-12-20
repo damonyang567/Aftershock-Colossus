@@ -1,0 +1,95 @@
+// Draw-order snapshots and slot lifetimes for a full burst buffer.
+// Compiled with Rust and wasm32-unknown-unknown from this directory.
+// rustc ember.rs.txt --crate-name ember --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -C target-feature=+simd128 -o ember.wasm
+// python3 -c 'import base64; print("export const ember="+chr(34)+base64.b64encode(open("ember.wasm","rb").read()).decode()+chr(34)+";")' > emberCode.js
+#![no_std]
+#![allow(static_mut_refs)]
+use core::arch::wasm32::*;
+#[panic_handler]
+fn halt(_: &core::panic::PanicInfo<'_>) -> ! {
+    unreachable()
+}
+
+const MAX: usize = 10600;
+const FIRST: usize = (11400 * 16 + 4 + MAX * 2 + 15) / 16;
+#[no_mangle]
+pub static mut PARTS: [[f64; 14]; MAX] = [[0.; 14]; MAX];
+#[no_mangle]
+pub static mut RECORD: [u32; MAX] = [0; MAX];
+#[no_mangle]
+pub static mut TAKEN: [u8; MAX * 2] = [0; MAX * 2];
+#[no_mangle]
+pub static mut ROWS: [[f32; 16]; MAX] = [[0.; 16]; MAX];
+#[no_mangle]
+pub static mut ORDER: [[f32; 2]; MAX] = [[0.; 2]; MAX];
+#[no_mangle]
+pub static mut COUNTS: [u32; 4] = [0; 4];
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn flying(seed: f64) -> u32;
+    fn register(index: u32) -> u32;
+}
+#[inline(always)]
+unsafe fn four(row: *const f64, out: *mut f32) {
+    let a = f32x4_demote_f64x2_zero(v128_load(row.cast()));
+    let b = f32x4_demote_f64x2_zero(v128_load(row.add(2).cast()));
+    v128_store(out.cast(), i64x2_shuffle::<0, 2>(a, b));
+}
+#[no_mangle]
+pub unsafe extern "C" fn draw(mut live: usize, clock: f64, near: f64, mut watch: u32) {
+    let mut n = 0;
+    let mut swapped = 0;
+    if live > MAX {
+        unreachable()
+    }
+    for i in (0..live).rev() {
+        let p = PARTS.get_unchecked(i);
+        let age = if p[13] != 0. { near } else { clock } - p[7];
+        if age < 0. {
+            continue;
+        }
+        let k = p[11];
+        let life = p[8];
+        let mut id = *RECORD.get_unchecked(i);
+        if age > life || k == 17. && flying(p[12]) != 0 {
+            if p[13] != 0. || k == 17. {
+                watch -= 1;
+            }
+            if id != 0 {
+                TAKEN[id as usize - FIRST] = 0;
+            }
+            live -= 1;
+            if i != live {
+                *PARTS.get_unchecked_mut(i) = *PARTS.get_unchecked(live);
+                *RECORD.get_unchecked_mut(i) = *RECORD.get_unchecked(live);
+                swapped = 1;
+            }
+            continue;
+        }
+        if k == 1. || k == 13. || k == 16. {
+            let left = 1. - age / life;
+            if k == 16. {
+                if p[9] * left * f64x2_extract_lane::<0>(f64x2_sqrt(f64x2_splat(left))) < 0.00049 {
+                    continue;
+                }
+            } else if p[9] * left < 0.00598 {
+                continue;
+            }
+        }
+        let row = ROWS.get_unchecked_mut(n);
+        let input = p.as_ptr();
+        let output = row.as_mut_ptr();
+        four(input, output);
+        four(input.add(4), output.add(4));
+        four(input.add(8), output.add(8));
+        row[7] = age as f32;
+        row[12] = p[12] as f32;
+        if id == 0 {
+            id = register((n * 16) as u32);
+            *RECORD.get_unchecked_mut(i) = id;
+        }
+        *ORDER.get_unchecked_mut(n) = [id as f32, age as f32];
+        n += 1;
+    }
+    COUNTS = [live as u32, watch, n as u32, swapped];
+}

@@ -1,0 +1,186 @@
+// Rebuild from this directory with Rust 1.100 and the wasm32-unknown-unknown target.
+// cp shelf.rs.txt shelf.rs
+// rustc shelf.rs --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -o shelf.wasm
+// Base64-encode the output in the code constant of shelfCode.js.
+#[no_mangle]
+pub extern "C" fn layout() -> usize { 4 }
+
+#[inline(always)]
+fn pack(v: f64) -> u32 {
+    let i = v.floor() as i32;
+    let f = v - i as f64;
+    (128 + i + ((f >= 0.5) as i32)) as u32
+}
+
+#[inline(always)]
+unsafe fn value(
+    top: *const u32,
+    h: *const f64,
+    data: *const u32,
+    page: usize,
+    y: f64,
+    drop: f64,
+    max: f64,
+    ceil: f64,
+    floor: f64,
+) -> f64 {
+    let mut i = *top.add(page) as usize;
+    let mut v = *h.add(2 * i);
+    while i != 0 && v > max {
+        i = *data.add(5 * i + 3) as usize;
+        v = *h.add(2 * i);
+    }
+    let bottom = *h.add(2 * i + 1);
+    let d = v - y;
+    if (d.abs() > 0.39) | (v - bottom < 0.044) | (bottom > ceil) | (v < floor) {
+        drop
+    } else {
+        d
+    }
+}
+
+#[inline(always)]
+unsafe fn border(
+    top: *const u32,
+    h: *const f64,
+    data: *const u32,
+    page: usize,
+    y: f64,
+    low: f64,
+) -> u32 {
+    let drop = ((low - y) * 1.18).max(-0.39);
+    let max = y + 0.39;
+    let ceil = y - 0.033;
+    let floor = low + 0.033;
+    let q = [
+        value(top, h, data, page + 1, y, drop, max, ceil, floor),
+        value(top, h, data, page - 1, y, drop, max, ceil, floor),
+        value(top, h, data, page + 512, y, drop, max, ceil, floor),
+        value(top, h, data, page - 512, y, drop, max, ceil, floor),
+        value(top, h, data, page - 513, y, drop, max, ceil, floor),
+        value(top, h, data, page + 511, y, drop, max, ceil, floor),
+        value(top, h, data, page + 513, y, drop, max, ceil, floor),
+        value(top, h, data, page - 511, y, drop, max, ceil, floor),
+    ];
+    let nw = pack((q[3] + q[1] + q[4]) * 64.0);
+    let sw = pack((q[2] + q[1] + q[5]) * 64.0);
+    let se = pack((q[2] + q[0] + q[6]) * 64.0);
+    let ne = pack((q[3] + q[0] + q[7]) * 64.0);
+    nw | (sw << 8) | (se << 16) | (ne << 24)
+}
+
+#[inline(always)]
+unsafe fn fringe(
+    top: *const u32,
+    h: *const f64,
+    data: *const u32,
+    page: usize,
+    y: f64,
+    low: f64,
+) -> u32 {
+    let drop = ((low - y) * 1.18).max(-0.39);
+    let max = y + 0.39;
+    let ceil = y - 0.033;
+    let floor = low + 0.033;
+    let mut q = [0.0; 8];
+    let x = page & 4095;
+    let z = page >> 12;
+    for (k, (dx, dz)) in [(1,0), (-1,0), (0,1), (0,-1), (-1,-1), (-1,1), (1,1), (1,-1)].iter().enumerate() {
+        let i = (x as i32 + dx) as usize & 4095;
+        let j = (z as i32 + dz) as usize & 4095;
+        let pos = *top.add(1024 + (i >> 5) + ((j & 4064) << 2)) as usize;
+        q[k] = value(top, h, data, pos + (i & 31) + ((j & 31) << 5), y, drop, max, ceil, floor);
+    }
+    let nw = pack((q[3] + q[1] + q[4]) * 64.0);
+    let sw = pack((q[2] + q[1] + q[5]) * 64.0);
+    let se = pack((q[2] + q[0] + q[6]) * 64.0);
+    let ne = pack((q[3] + q[0] + q[7]) * 64.0);
+    nw | (sw << 8) | (se << 16) | (ne << 24)
+}
+
+// The two exterior edges touch material outside the tiled address
+// space. Leave them to the unbounded lookup in the ordinary pass.
+#[inline(always)]
+fn interior(page: usize) -> bool {
+    let x = page & 4095;
+    let z = page >> 12;
+    x != 2047 && x != 2048 && z != 2047 && z != 2048
+}
+
+// Two corners fit in 15 bits without rounding. Store two bits of
+// cosmetic diameter here in the 1024 m district.
+#[inline(always)]
+fn output(info: u32, r: u32) -> u32 {
+    if info & 0x10000000 == 0 { return r; }
+    let a = (r & 255) - 53 + 151 * (((r >> 8) & 255) - 53);
+    let b = ((r >> 16) & 255) - 53 + 151 * ((r >> 24) - 53);
+    a | (b << 16) | ((info >> 15) & 32768) | (info & 0x80000000)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn draw(
+    order: *const u32,
+    top: *const u32,
+    h: *const f64,
+    data: *mut u32,
+    dirty: *const u8,
+    out: *mut u32,
+    outside: *mut u32,
+    used: usize,
+    limit: usize,
+    tiles: *const u32,
+) -> u32 {
+    let mut n = 0usize;
+    let mut last = 0u32;
+    for column in 0..used {
+        let mut id = *order.add(column) as usize;
+        while id != 0 {
+            let p = 5 * id;
+            let info = *data.add(p + 4);
+            let pg = (info & 0x0fffffff) as usize;
+            if pg != 0 && n + 3 > limit {
+                // No real corner can be zero. Invalidate the clipped
+                // tail only, even when it spans multiple floors.
+                *data.add(p + 2) = 0;
+            } else if pg != 0 {
+                *out.add(n) = *data.add(p);
+                *out.add(n + 1) = *data.add(p + 1);
+                // Sparse tiles after the dense map use the same cached slope
+                // but need a JS lookup when their neighbourhood changes.
+                if pg >= 512 * 896 + 2 && *data.add(p + 2) != 0 && (if pg >= 524290 {
+                    // The dirty bitset can be shared by adjacent 512 m
+                    // quadrants. Their tile lookups use the full address.
+                    let point = pg - 524290;
+                    let bit = (point & 2047) | ((point >> 1) & 0x3ff800);
+                    *dirty.add(524288 + (bit >> 3)) & (1 << (bit & 7)) == 0
+                } else {
+                    *dirty.add(pg - 2) == 0
+                }) {
+                    *out.add(n + 2) = output(info, *data.add(p + 2));
+                } else if !tiles.is_null() && pg >= 524290 && interior(pg - 524290) {
+                    let slope = fringe(tiles, h, data, pg - 524290, *h.add(2 * id), *h.add(2 * id + 1));
+                    *data.add(p + 2) = slope;
+                    *out.add(n + 2) = output(info, slope);
+                } else if pg == 1 || pg >= 512 * 896 + 2 {
+                    // The outer map lives in the solver. These two slope
+                    // words will be replaced before publication. Use them
+                    // to chain the sparse cells without a second index.
+                    *data.add(p + 2) = last;
+                    *out.add(n + 2) = id as u32;
+                    last = (n + 2) as u32;
+                } else {
+                    let page = pg - 2;
+                    if *data.add(p + 2) == 0 || *dirty.add(page) != 0 {
+                        *data.add(p + 2) =
+                            border(top, h, data, page, *h.add(2 * id), *h.add(2 * id + 1));
+                    }
+                    *out.add(n + 2) = output(info, *data.add(p + 2));
+                }
+                n += 3;
+            }
+            id = *data.add(p + 3) as usize;
+        }
+    }
+    *outside = last;
+    n as u32
+}

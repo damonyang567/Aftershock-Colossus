@@ -1,0 +1,104 @@
+#campusVisit,#campusTour button{font-family:inherit;pointer-events:auto;cursor:pointer;color:inherit}
+#campusVisit{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;background:#47554155;border:1px solid #c2e8ba3d;color:#f7e9d5;padding:4px 2px;margin-top:5px;border-radius:5px;font-size:11px}
+#campusVisit svg{color:#a0dfbc}#campusVisit kbd{font:600 10px/1.25 Consolas,monospace;border:1px solid #ffddad38;border-radius:3px;padding:0 3px}
+#campusVisit:hover{background:#76be9430;border-color:#b6eac98c}
+#campusTour{box-sizing:border-box;color:#f5ecdd;background:#131d21f7;width:min(810px,94vw);max-height:92vh;padding:19px 21px;border:1px solid #859e956e;border-radius:14px;box-shadow:0 24px 84px #030c11a8;font-family:"Microsoft YaHei",system-ui,sans-serif}
+#campusTour::backdrop{background:#0a141aa1;backdrop-filter:blur(5px)}
+#campusTour header,#campusTour footer{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#campusTour header small{letter-spacing:1.45px;font-size:11px;font-weight:600;color:#a4d0b8}
+#campusTour h2{font-size:22px;line-height:1.4;margin:5px 0 14px;letter-spacing:1.4px}
+#campusTour .tourClose{font:24px/1 system-ui;background:#ffffff08;border:1px solid #ffffff26;border-radius:50%;width:33px;height:33px}
+#campusTour .tourGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+#campusTour .tourGrid button{display:flex;align-items:center;text-align:left;gap:10px;padding:9px 8px;border-radius:6px;background:#93a79410;border:1px solid #cad9e323}
+#campusTour .tourGrid em{font:600 12px/1 Consolas,monospace;color:#f6b371}
+#campusTour .tourGrid .aerial em{color:#99dabc}
+#campusTour .tourGrid b{font-size:13px}#campusTour .tourGrid small{font-size:10px;color:#c0c5c3;display:block;margin-top:4px}
+#campusTour button:hover,#campusTour button:focus-visible{color:white;border-color:#efa361;background:#dc733327}
+#campusTour footer{margin-top:15px;color:#bbc3bf;font-size:11px;flex-wrap:wrap}
+@media(max-width:735px){#campusTour .tourGrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:510px){#campusTour .tourGrid{grid-template-columns:repeat(2,minmax(0,1fr))}#campusTour{padding:16px 13px}}
+
+#campusTour [hidden]{display:none!important}
+#campusTour .tourFind{display:flex;gap:10px;margin:0 0 13px}
+#campusTour .tourFind input,#campusTour .tourFind button{min-width:0;box-sizing:border-box;border:1px solid #526359;background:#080d1199;color:#fff2d9;padding:9px 12px;border-radius:7px;font:500 13px "Microsoft YaHei UI",sans-serif}
+#campusTour .tourFind input{flex:1}
+#campusTour .tourFind button{color:#b4dfca;white-space:nowrap}
+#campusTour .tourFind input:focus{outline:1px solid #ffb86e;outline-offset:1px}
+#campusTour .tourFind input::placeholder{color:#aeb9b8}
+#campusTour .tourFind button:hover{border-color:#d79c55;color:#fff}
+#campusTour .matches{max-height:min(54vh,566px);overflow-y:auto;scrollbar-color:#496455 #122021;padding-right:5px}
+#campusTour .matches button{display:block;overflow:hidden}
+#campusTour .matches button b{display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+#campusTour .catalogueNote{font-size:12px;margin:0 0 13px;color:#d4ded7;line-height:1.7}
+@media(max-height:830px) and (min-width:736px){
+ #campusTour{padding-block:14px}
+ #campusTour .tourGrid{gap:6px}
+ #campusTour .tourGrid button{padding:6px 8px}
+ #campusTour .tourGrid small{margin-top:2px}
+}
+@media(max-height:665px){#campusTour .tourGrid:not(.matches){max-height:52vh;overflow-y:auto}}
+
+/* The compact desktop / embedded window drops the minimap. Keep both
+   navigators available to players without function keys. */
+@media(max-width:760px),(max-height:560px){
+ .can-shift #cityChart:has(#campusVisit){
+   display:flex;gap:5px;align-items:stretch;top:59px;right:12px;width:auto;padding:4px;
+   background:#111c21ed;border-radius:8px;backdrop-filter:blur(8px)
+ }
+ .can-shift #cityChart:has(#campusVisit)>:not(button){display:none}
+ #cityChart:has(#campusVisit)>button{margin:0;width:auto;gap:5px;min-height:30px;padding:5px 7px;white-space:nowrap}
+ #campusTour{padding:13px 15px;max-height:94dvh}
+ #campusTour .tourGrid button{padding:7px;min-height:46px}
+ #campusTour .tourGrid{gap:5px}
+ #campusTour h2{font-size:18px;margin:2px 0 9px}
+ #campusTour .tourFind{gap:6px;margin-bottom:9px}
+ #campusTour .tourFind button,#campusTour .tourFind input{padding:7px 8px;font-size:12px}
+ #campusTour footer{margin-top:9px}
+ #campusTour .tourGrid:not(.matches){overflow-y:auto;max-height:calc(94dvh - 184px);min-height:78px}
+ #campusTour .tourGrid.matches{max-height:calc(94dvh - 211px);min-height:70px}
+ #campusTour .tourGrid b{font-size:12px}
+}
+@media(max-width:760px){
+ #cityChart:has(#campusVisit) button kbd{display:none}
+ .can-shift #cityChart:has(#campusVisit){top:52px}
+}
+@media(min-width:644px) and (max-width:760px){
+ .can-shift #cityChart:has(#campusVisit){top:11px}
+}
+@media(max-width:444px){
+ .can-shift:has(#campusVisit) .brand{display:none}
+ .can-shift:has(#campusVisit) .bar{gap:3px;padding:5px 6px;max-width:calc(100vw - 22px)}
+ .can-shift:has(#campusVisit) .bar select{max-width:30vw}
+ #campusTour{padding:11px}
+ #campusTour .tourGrid:not(.matches) button{gap:5px}
+ #campusTour .tourGrid em{font-size:10px}
+}
+@media(max-width:335px){
+ .can-shift:has(#campusVisit) .bar button.btn{padding:3px;font-size:9px}
+ .can-shift:has(#campusVisit) #shiftDeck button {font-size:12px}
+}
+#campusTour .tourAngles{display:flex;align-items:center;gap:6px;justify-content:space-between;flex-wrap:wrap;margin-bottom:11px}
+#campusTour .tourAngles .catalogueNote{margin:0}
+#campusTour .tourAngles div{display:flex;padding:3px;border-radius:8px;background:#0b1217}
+#campusTour .tourAngles button{font:600 12px 'Microsoft YaHei UI',sans-serif;background:transparent;border:none;border-radius:6px;color:#aab9ba;cursor:pointer;padding:6px 12px}
+#campusTour .tourAngles button:hover{color:#ffcf8e}
+#campusTour .tourAngles button[aria-pressed=true]{background:#fcbb71;color:#291e15}
+@media(max-width:460px){#campusTour .tourAngles button{padding:6px} #campusTour .tourGrid.matches{max-height:calc(94dvh - 265px)}}
+#campusTour .roomFloor{font:600 13px 'Microsoft YaHei UI',sans-serif;padding:6px 8px;border-radius:7px;border:1px solid #697e70;color:#fbe2c4;background:#11232a;cursor:pointer}
+#campusTour .roomFloor:focus-visible{outline:2px solid #ffbb76}
+#campusTour .tourAngles div{margin-left:auto}
+@media(max-width:530px){#campusTour .tourAngles div{order:-1;margin:0}#campusTour .tourAngles .catalogueNote{font-size:11px;flex-basis:100%}}
+
+#entryHint{position:fixed;z-index:15;bottom:clamp(112px,18vh,177px);left:50%;transform:translateX(-50%);
+ display:flex;align-items:center;gap:10px;max-width:min(93vw,470px);padding:7px 14px 7px 9px;
+ border:1px solid #eec18366;border-radius:10px;box-shadow:0 4px 20px #1419124a;
+ background:rgba(20,27,30,.92);color:#fff3df;cursor:pointer;white-space:nowrap;
+ font:500 14px/1.45 "Microsoft YaHei UI",sans-serif}
+#entryHint[hidden],#entryHint kbd[hidden],body:has(dialog[open]) #entryHint{display:none}
+#entryHint kbd{font:700 14px/22px Consolas,monospace;border-radius:5px;width:24px;color:#1f231f;background:#ffc079;border-bottom:2px solid #bd8950}
+#entryHint.open kbd{background:#a0e5c1;border-color:#499170}
+#entryHint span{border-left:1px solid #ffffff40;padding-left:10px;overflow:hidden;text-overflow:ellipsis;color:#e2e4d9;font-size:13px}
+#entryHint.broken,#entryHint.open:has(kbd[hidden]){padding-inline:13px}
+#entryHint.broken b{color:#ffaf85}
+@media(max-width:530px){#campusTour .tourAngles button{padding-inline:6px;font-size:11px}}
+@media(max-height:530px){#entryHint{bottom:88px;font-size:12px;padding-block:4px}}

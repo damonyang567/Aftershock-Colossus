@@ -1,0 +1,65 @@
+// rustc piles.rs.txt --crate-name piles --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -o piles.wasm
+// Rust 1.100, wasm32-unknown-unknown. Base64-encode into pilesCode.js.
+#![no_std]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo)->!{core::arch::wasm32::unreachable()}
+const N:usize=12288;
+const R:usize=32*256;
+const GRID:usize=1024*1024+2052;
+const CAP:usize=524288;
+#[no_mangle] pub static mut INPUT:[u32;N*3]=[0;N*3];
+#[no_mangle] pub static mut OUTPUT:[u32;N*3]=[0;N*3];
+#[no_mangle] pub static mut MAP:[u32;CAP]=[0;CAP];
+#[no_mangle] pub static mut COUNT:[u32;R]=[0;R];
+#[no_mangle] pub static mut TOP:[u32;R]=[0;R];
+#[no_mangle] pub static mut HEAD:[u32;R]=[0;R];
+#[no_mangle] pub static mut RANK:[u16;N]=[0;N];
+#[no_mangle] pub static mut BORDER:[u16;GRID]=[0;GRID];
+static mut AGE:u16=0;
+
+#[no_mangle]
+pub unsafe extern "C" fn group(n:usize)->i32 {
+    let src=(&raw const INPUT).cast::<u32>();
+    let grid=(&raw mut BORDER).cast::<u16>();
+    COUNT=[0;R];TOP=[0;R];
+    AGE=AGE.wrapping_add(R as u16);
+    if AGE==0 {BORDER=[0;GRID];}
+    let epoch=AGE as usize;
+    let mut last=0usize;
+    for j in 0..n.min(N) {
+        let a=*src.add(3*j);
+        let k=(((a>>6)&15)|((a>>12)&240)) as usize;
+        let site=(a&1048575) as usize+1025;
+        let prev=*grid.add(site) as usize;
+        let rank=if prev<=epoch+k {k}else{k+((prev-epoch-k+255)&!255)};
+        if rank>=R {return -1;}
+        last=last.max(rank);
+        RANK[j]=rank as u16;
+        COUNT[rank]+=1;
+        TOP[rank]=TOP[rank].max(*src.add(3*j+1)>>16);
+        if rank<256 && (a&63)!=0 && (a&64512)!=0 {continue;}
+        let tag=(rank+epoch) as u16;
+        for i in [site-1024,site,site+1024] {
+            for p in [i-1,i,i+1] {
+                let a=grid.add(p);*a=(*a).max(tag);
+            }
+        }
+    }
+    last as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn scatter(base:usize,n:usize) {
+    let src=(&raw const INPUT).cast::<u32>();
+    let dst=(&raw mut OUTPUT).cast::<u32>();
+    for j in 0..n.min(N) {
+        let k=RANK[j] as usize;
+        let p=HEAD[k] as usize;HEAD[k]+=1;
+        let dest=p.wrapping_sub(base);
+        if dest>=N {core::arch::wasm32::unreachable();}
+        MAP[base+j]=p as u32;
+        *dst.add(3*dest)=*src.add(3*j);
+        *dst.add(3*dest+1)=*src.add(3*j+1);
+        *dst.add(3*dest+2)=*src.add(3*j+2);
+    }
+}

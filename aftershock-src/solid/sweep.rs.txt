@@ -1,0 +1,1482 @@
+// One ordered particle update per world. The JS fallback supplies
+// rare intervals, unusually large grids and browsers without Wasm SIMD.
+// Rebuild with Rust 1.100.0 and its wasm32-unknown-unknown target.
+// rustc sweep.rs.txt --crate-name sweep --target=wasm32-unknown-unknown --edition=2021 --crate-type=cdylib -C panic=abort -C opt-level=3 -C lto=fat -C strip=symbols -C target-feature=+simd128 -o sweep.wasm
+// python3 -c 'import base64; print("export const slabSearch="+chr(34)+base64.b64encode(open("sweep.wasm","rb").read()).decode()+chr(34)+";")' > slabSearch.js
+#![allow(non_snake_case, static_mut_refs)]
+#![no_std]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    core::arch::wasm32::unreachable()
+}
+#[inline(always)]
+fn floor(x: f64) -> f64 {
+    use core::arch::wasm32::{f64x2_extract_lane, f64x2_floor, f64x2_splat};
+    f64x2_extract_lane::<0>(f64x2_floor(f64x2_splat(x)))
+}
+#[inline(always)]
+fn sqrt(v: f64) -> f64 {
+    use core::arch::wasm32::{f64x2_extract_lane, f64x2_splat, f64x2_sqrt};
+    f64x2_extract_lane::<0>(f64x2_sqrt(f64x2_splat(v)))
+}
+// One bit per group of 32 slabs in the u64 search below. See deckLimit in catch.js.
+const LIMIT: usize = 2048;
+#[no_mangle]
+pub static mut HEAD: [u32; 192 * (LIMIT / 32)] = [0; 192 * (LIMIT / 32)];
+#[no_mangle]
+pub static mut MASK: [u32; 32 * 16 * 32] = [0; 32 * 16 * 32];
+#[no_mangle]
+pub static mut TR: [[f64; 32]; LIMIT] = [[0.; 32]; LIMIT];
+#[no_mangle]
+pub static mut DIM: [[f64; 8]; LIMIT] = [[0.; 8]; LIMIT];
+#[no_mangle]
+pub static mut POSE: [[f64; 75]; LIMIT] = [[0.; 75]; LIMIT];
+#[no_mangle]
+pub static mut META: [[f64; 12]; LIMIT] = [[0.; 12]; LIMIT];
+#[no_mangle]
+pub static mut RESULT: [f64; 5] = [0.; 5];
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn aperture(i: usize, side: i32, x: f64, z: f64) -> i32;
+}
+
+#[inline(always)]
+unsafe fn band(i: usize, ix: i32, iy: i32, iz: i32, tr: &[f64; 32]) -> bool {
+    let [a, b, c, x, y, z, lo, hi] = *DIM.get_unchecked(i);
+    let r = a + ((ix - (a as i32)) & 63) as f64;
+    let n = b + ((iy - (b as i32)) & 63) as f64;
+    let k = c + ((iz - (c as i32)) & 63) as f64;
+    let mut u = r;
+    while u <= x {
+        let mut v = n;
+        while v <= y {
+            let mut w = k;
+            while w <= z {
+                let value = tr[5] * u + tr[6] * v + tr[7] * w;
+                if value >= lo && value <= hi {
+                    return true;
+                }
+                w += 64.;
+            }
+            v += 64.;
+        }
+        u += 64.;
+    }
+    false
+}
+#[inline(always)]
+fn midpoint(a: f64, d: f64, part: f64) -> i32 {
+    (floor((a + part * d) * 0.68) as i32) & 63
+}
+// Search in descending panel order and keep the first equal-time hit.
+// Newly detached panels estimate their prior transform from the exact
+// body velocity after all earlier particle contacts in this step.
+#[inline(always)]
+unsafe fn pick(
+    px: f64,
+    py: f64,
+    pz: f64,
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    h: f64,
+    steps: usize,
+    now: usize,
+    count: usize,
+    groups: u32,
+    dt: f64,
+) -> i32 {
+    if count == 0 {
+        return -1;
+    }
+    if count > LIMIT || steps < 1 || steps > 4 || now > 60 {
+        return -2;
+    }
+    let dx = px - ox;
+    let dy = py - oy;
+    let dz = pz - oz;
+    let length = dx.abs().max(dy.abs()).max(dz.abs());
+    let n = if length * 0.5 + h <= 0.665 {
+        1
+    } else {
+        ((-floor(-length / 0.3f64.max(2. * (0.665 - h)))) as usize).max(1)
+    };
+    let old = (now + 75 - steps * 15) % 75;
+    let mut best = -1;
+    let mut when = 1.000001f64;
+    let mut state = [0.; 5];
+    let at = steps * 6 + 2;
+    for m in 0..n {
+        let part = (m as f64 + 0.5) / (n as f64);
+        let ix = midpoint(ox, dx, part);
+        let iy = midpoint(oy, dy, part);
+        let iz = midpoint(oz, dz, part);
+        let mut marked = if groups != 0 {
+            *MASK.get_unchecked(((ix >> 1) + ((iz >> 1) << 5) + ((iy >> 2) << 10)) as usize) as u64
+        } else {
+            u64::MAX >> (64 - ((count + 31) >> 5))
+        };
+        while marked != 0 {
+            let group = 63 - marked.leading_zeros();
+            marked ^= 1 << group;
+            let k = (group as usize) * 192;
+            let mut bits = *HEAD.get_unchecked(k + ix as usize)
+                & *HEAD.get_unchecked(k + 64 + iy as usize)
+                & *HEAD.get_unchecked(k + 128 + iz as usize);
+            while bits != 0 {
+                let id = 31 - bits.leading_zeros();
+                bits ^= 1 << id;
+                let i = ((group << 5) + id) as usize;
+                let tr = TR.get_unchecked(i);
+
+                let x = px - tr[2];
+                let y = py - tr[3];
+                let z = pz - tr[4];
+                let end = tr[5] * x + tr[6] * y + tr[7] * z;
+                let (a, c, d, start, old) = if tr[1] >= steps as f64 {
+                    let a = ox - tr[at];
+                    let c = oy - tr[at + 1];
+                    let d = oz - tr[at + 2];
+                    (
+                        a,
+                        c,
+                        d,
+                        tr[at + 3] * a + tr[at + 4] * c + tr[at + 5] * d,
+                        old,
+                    )
+                } else {
+                    let body = BEARINGS.get_unchecked(GUIDES.get_unchecked(i)[1] as usize);
+                    let q = POSE.get_unchecked(i);
+                    let X = ox - body[0];
+                    let Y = oy - body[1];
+                    let Z = oz - body[2];
+                    let a = ox - q[now] + dt * (body[6] + body[10] * Z - body[11] * Y);
+                    let c = oy - q[now + 1] + dt * (body[7] + body[11] * X - body[9] * Z);
+                    let d = oz - q[now + 2] + dt * (body[8] + body[9] * Y - body[10] * X);
+                    (
+                        a,
+                        c,
+                        d,
+                        q[now + 6] * a + q[now + 7] * c + q[now + 8] * d,
+                        now,
+                    )
+                };
+                let s = if start > 0. { 1. } else { -1. };
+                let half = tr[0];
+                let edge = half + h;
+                if s * end >= edge || s * start < half - 0.004 || s * (start - end) < 1e-8 {
+                    continue;
+                }
+                let f = (start - s * edge) / (start - end);
+                let time = if f > 0. { f } else { 0. };
+                if time >= when {
+                    continue;
+                }
+                let q = POSE.get_unchecked(i);
+                let u = (q[old + 3] * a + q[old + 4] * c + q[old + 5] * d) * (1. - time)
+                    + (q[now + 3] * x + q[now + 4] * y + q[now + 5] * z) * time;
+                let v = (q[old + 9] * a + q[old + 10] * c + q[old + 11] * d) * (1. - time)
+                    + (q[now + 9] * x + q[now + 10] * y + q[now + 11] * z) * time;
+                let meta = META.get_unchecked(i);
+                let U = (u + meta[0]) * 80.;
+                let V = (v + meta[1]) * 80.;
+                let side = if s > 0. { 2 } else { 7 };
+                if U < meta[side]
+                    || U >= meta[side + 1]
+                    || V < meta[side + 2]
+                    || V >= meta[side + 3]
+                {
+                    continue;
+                }
+                let kind = meta[side + 4];
+                if kind < 0. {
+                    let face = &CUTS[(i << 1) + (s < 0.) as usize];
+                    let mut inside = false;
+                    for j in 0..((-kind) as usize) {
+                        let m = &face[j];
+                        if U >= m[0] && U < m[1] && V >= m[2] && V < m[3] {
+                            inside = true;
+                            break;
+                        }
+                    }
+                    if !inside {
+                        continue;
+                    }
+                } else if kind == 0. && aperture(i, s as i32, U, V) == 0 {
+                    continue;
+                }
+                if !band(i, ix, iy, iz, tr) {
+                    continue;
+                }
+                when = time;
+                best = i as i32;
+                state = [when, s, s * end, u, v];
+                if time == 0. {
+                    RESULT = state;
+                    return best;
+                }
+            }
+        }
+    }
+    if best >= 0 {
+        RESULT = state;
+    }
+    best
+}
+
+// The table mirrors the drawing stream's stable slot ids. Each row is
+// vx, vy, vz, age, skipped time, diameter, id, drag family, x, y, z,
+// angle, spin, mass, lift and material. ORDER follows the active list.
+// Pop a sleeper synchronously. Crossing a load threshold halfway down
+// the list must change the schedule of every later integration.
+const PARTICLES: usize = 65536;
+// Only the in-flight work list needs headroom. A grenade arriving
+// at a full site can create more than 65,536 input grains, never
+// more than 65,536 display rows. Finish all the ordered merges before
+// exposing a slot to the flight pass, surface journal or draw packet.
+const BURST: usize = PARTICLES + 8192;
+#[no_mangle]
+pub extern "C" fn burst_capacity() -> usize { BURST }
+const BLOCK: usize = 1;
+#[no_mangle]
+pub static mut K: [f64; 60] = [0.; 60];
+#[no_mangle]
+pub static mut LANE: [[f64; 16]; BURST] = [[0.; 16]; BURST];
+#[no_mangle]
+pub static mut ORDER: [u32; BURST] = [0; BURST];
+#[no_mangle]
+pub static mut OLD: [[f64; 10]; BLOCK] = [[0.; 10]; BLOCK];
+#[inline(always)]
+fn rounded(x: f64) -> usize {
+    let low = floor(x);
+    ((if x - low >= 0.5 { low + 1. } else { low }) as usize).min(4)
+}
+#[no_mangle]
+pub unsafe extern "C" fn fly(
+    end: usize,
+    frame: f64,
+    dense: u32,
+    show: u32,
+    mut written: usize,
+    loglen: usize,
+    scale: f64,
+    gravity: f64,
+    now: usize,
+    count: usize,
+    groups: u32,
+    roof: i32,
+    stride: i32,
+    high: f64,
+    base: f64,
+) -> i32 {
+    if end > PARTICLES || loglen > TAPE.len() {
+        return -1;
+    }
+    // A new sweep can reorder, replace, cut or move every resting
+    // body. No geometric observation escapes this synchronous call.
+    // The uncommon seat, impact and boundary checks stay outside the hot
+    // loop. A free particle never needs to enter those routines.
+    BED_RANKS.fill(0);
+    let span = 1. / 60.;
+    let mut length = end;
+    for i in (0..end).rev() {
+        let which = ORDER[i] as usize;
+        let p = &mut LANE[which];
+        if dense != 0 && p[3] > 0.049 {
+            let a = p[0].abs();
+            let b = p[1].abs();
+            let c = p[2].abs();
+            let period = if a > 28. || b > 28. || c > 28. {
+                1
+            } else if length <= (if dense == 2 { 2150 } else { 6480 }) {
+                2
+            } else if a < 6. && b < 6. && c < 6. {
+                4
+            } else if p[5] < 0.4 {
+                3
+            } else {
+                2
+            };
+            let index = frame + p[6];
+            let offset = index as u32;
+            let rem = if index > 4294967295. {
+                (index as u64 % period as u64) as u32
+            } else if period == 3 {
+                offset % 3
+            } else {
+                offset & (period - 1)
+            };
+            if rem != 0 && p[4] < span * ((period - 1) as f64) {
+                p[4] += span;
+                if show != 0 {
+                    emit(which, &mut written, loglen, false);
+                }
+                continue;
+            }
+        }
+
+        let dt = span + p[4];
+        p[4] = 0.;
+        p[3] += dt;
+        p[11] += p[12] * dt;
+        if p[7] == 30. {
+            let f = p[6] * 0.684 + p[3] * 5.36;
+            let c = phase(f, 1);
+            p[0] += dt * (2.04 + c * 3.37);
+            p[2] += dt * (1.08 + phase(f * 1.22, 0) * 2.91);
+            p[12] += (c * 3.4 - p[12]) * dt * 1.73;
+        }
+        let j = rounded(dt * 60.);
+        let k = (p[7] as usize) + j * 3;
+        let drag = K[k];
+        let travel = K[k + 1];
+        let fall = K[k + 2];
+        let x = p[8];
+        let y = p[9];
+        let z = p[10];
+        p[8] += p[0] * travel;
+        p[9] += p[1] * travel - fall * scale;
+        p[10] += p[2] * travel;
+        p[0] *= drag;
+        p[1] = p[1] * drag - gravity * travel;
+        p[2] *= drag;
+        let h = p[5] * p[14];
+        let row = &mut OLD[0];
+        let mut result = -1;
+        if count > 0 {
+            let mut stuck = false;
+            if RIDING[which] & 1 != 0 {
+                let code = LOCKED[which] as usize;
+                let ticket = if code == 0 {
+                    rider(which)
+                } else {
+                    SADDLE = HITCH[which];
+                    (TICKETS[code] - frame * (LIMIT as f64)) as i32
+                };
+                if ticket >= 0 && ticket < count as i32 {
+                    stuck = seat(ticket as usize, p, dt, h, now);
+                }
+            }
+            if stuck {
+                result = -2;
+            } else if p[13] > 0.18 && p[5] > 0.054 {
+                let index = pick(
+                    p[8],
+                    p[9],
+                    p[10],
+                    x,
+                    y,
+                    z,
+                    h,
+                    j.max(1),
+                    now,
+                    count,
+                    groups,
+                    dt,
+                );
+                CONE[4] = index as f64;
+                if index >= 0 {
+                    CONE[5..10].copy_from_slice(&RESULT);
+                    result = collide(index as usize, p, dt, h, now, row);
+                } else {
+                    CONE[5] = 1.000001;
+                }
+            }
+        }
+
+        let y0 = y.min(p[9]) - h;
+        let ground = p[9] - h;
+        let open = if roof & 1 != 0 && clear(x, y0, z, p[8], p[10]) {
+            1
+        } else if roof & 2 != 0 && vacant(x, y - h, z, p[8], ground, p[10]) {
+            2
+        } else {
+            0
+        };
+        let hint = if stride < 0 || stride > 256 {
+            -1
+        } else if stride == 0
+            || p[1] > 0.
+            || p[3] <= 0.21
+            || p[5] <= 0.054
+            || ground > high && ground >= base
+        {
+            0
+        } else {
+            rest(p[8], ground, p[10], stride as usize)
+        };
+        let state = RIDING[which];
+        let free = if result >= 0 || result == -1 && state & 1 != 0 {
+            false
+        } else if open == 0 {
+            false
+        } else if open == 1 && y0 > TOP[0] + 0.005 && y0 > high {
+            RESTS[which] = 0;
+            true
+        } else if hint != 0 {
+            false
+        } else {
+            clear_or_bounce(
+                p,
+                which,
+                ground,
+                y - h,
+                h,
+                base,
+                frame as u32,
+                state & 1 != 0,
+                roof & 4 != 0,
+                dense == 2 && length > 2500,
+            )
+        };
+        let sleep = if free {
+            false
+        } else {
+            arrive(i, result, x, y, z, h, open as i32, hint) != 0
+        };
+        if sleep {
+            length -= 1;
+            ORDER[i] = ORDER[length];
+        }
+        if sleep || show != 0 {
+            emit(which, &mut written, loglen, sleep);
+        }
+    }
+    written as i32
+}
+
+// No contact takes place on held intervals. The three draw words can
+// be emitted with the same flight coefficients while that row is hot.
+#[no_mangle]
+pub static mut WORDS: [u32; PARTICLES * 3] = [0; PARTICLES * 3];
+#[no_mangle]
+pub static mut MARKS: [u32; BURST] = [0; BURST];
+#[no_mangle]
+pub static mut RIDING: [u8; BURST] = [0; BURST];
+#[inline(always)]
+fn rounded_word(x: f64) -> i32 {
+    let i = floor(x);
+    i as i32 + ((x - i >= 0.5) as i32)
+}
+#[inline(always)]
+unsafe fn print(p: &[f64; 16], which: usize) {
+    let skip = p[4];
+    let k = (p[7] as usize) + 3 * ((skip * 60. + 0.5) as usize);
+    let t = K[k + 1];
+    let x = p[8] + p[0] * t;
+    let y = p[9] + p[1] * t - K[k + 2];
+    let z = p[10] + p[2] * t;
+    let r = p[11] + p[12] * skip;
+    let X = (rounded_word(x * 256.) + 32768).clamp(0, 65535) as u32;
+    let Z = (rounded_word(z * 256.) + 45056).clamp(0, 65535) as u32;
+    let Y = (rounded_word(y * 256.) + 4096).clamp(0, 65535) as u32;
+    let j = which * 3;
+    WORDS[j] = X | (Z << 16);
+    WORDS[j + 1] = Y | ((p[15] as u32) << 16) | ((rounded_word(r * 40.74) as u32) << 24);
+    WORDS[j + 2] = MARKS[which];
+}
+
+// Twelve values identify the pose, six the symmetric tensor, then
+// inverse mass, mass, material, reserved state and a changed flag.
+#[no_mangle]
+pub static mut BEARINGS: [[f64; 24]; LIMIT] = [[0.; 24]; LIMIT];
+#[no_mangle]
+pub static mut GUIDES: [[f64; 2]; LIMIT] = [[0.; 2]; LIMIT];
+#[no_mangle]
+pub static mut SADDLE: [f64; 3] = [0.; 3];
+#[no_mangle]
+pub static mut FRICTION: [f64; 4096] = [0.; 4096];
+#[no_mangle]
+pub static mut RESTITUTION: [f64; 4096] = [0.; 4096];
+#[no_mangle]
+pub static mut CONE: [f64; 10] = [0.; 10];
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn rider(slot: usize) -> i32;
+    fn carried(id: usize, x: f64, y: f64, z: f64, a: f64, c: f64, d: f64);
+}
+type Body = [f64; 24];
+type Grain = [f64; 16];
+#[inline(always)]
+fn rhs(b: &Body, x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64) -> f64 {
+    let u = y * nz - z * ny;
+    let v = z * nx - x * nz;
+    let w = x * ny - y * nx;
+    b[18]
+        + b[12] * u * u
+        + b[15] * v * v
+        + b[17] * w * w
+        + 2. * (b[13] * u * v + b[14] * u * w + b[16] * v * w)
+}
+#[inline(always)]
+unsafe fn kick(b: &mut Body, i: usize, x: f64, y: f64, z: f64, ix: f64, iy: f64, iz: f64) {
+    b[6] += b[18] * ix;
+    b[7] += b[18] * iy;
+    b[8] += b[18] * iz;
+    let u = y * iz - z * iy;
+    let v = z * ix - x * iz;
+    let w = x * iy - y * ix;
+    b[9] += u * b[12] + v * b[13] + w * b[14];
+    b[10] += u * b[13] + v * b[15] + w * b[16];
+    b[11] += u * b[14] + v * b[16] + w * b[17];
+    b[22] = 1.;
+    if b[21] != 0. {
+        carried(i, x, y, z, ix, iy, iz);
+    }
+}
+#[inline(never)]
+unsafe fn seat(i: usize, p: &mut Grain, dt: f64, h: f64, now: usize) -> bool {
+    let table = GUIDES.get_unchecked(i);
+    let b = BEARINGS.get_unchecked_mut(table[1] as usize);
+    let q = POSE.get_unchecked(i);
+    let r = q.get_unchecked(now + 3..now + 12);
+    let s = SADDLE[2];
+    if s * r[4] < 0.65 || b[19] < 12. * p[13] {
+        return false;
+    }
+    let a = SADDLE[0] - b[3];
+    let c = table[0] + s * TR.get_unchecked(i)[0] - b[4];
+    let d = SADDLE[1] - b[5];
+    let x = a * r[0] + c * r[3] + d * r[6];
+    let y = a * r[1] + c * r[4] + d * r[7];
+    let z = a * r[2] + c * r[5] + d * r[8];
+    let nx = s * r[3];
+    let ny = s * r[4];
+    let nz = s * r[5];
+    let X = b[0] + x + nx * h;
+    let Y = b[1] + y + ny * h;
+    let Z = b[2] + z + nz * h;
+    let dx = X - p[8];
+    let dy = Y - p[9];
+    let dz = Z - p[10];
+    let gap = dx * dx + dy * dy + dz * dz;
+    let tol = 0.023 + dt * 0.96;
+    if gap > tol * tol {
+        return false;
+    }
+    let u = b[6] + b[10] * z - b[11] * y - p[0];
+    let v = b[7] + b[11] * x - b[9] * z - p[1];
+    let w = b[8] + b[9] * y - b[10] * x - p[2];
+    let normal = nx * u + ny * v + nz * w;
+    let vel2 = u * u + v * v + w * w;
+    let mu = FRICTION[(p[15] * 64. + b[20]) as usize];
+    if normal <= 1e-6 || normal > 1.13 || vel2 > normal * normal * (1. + mu * mu) {
+        return false;
+    }
+    let k = 1. / (1. / p[13] + b[18] + (rhs(b, x, y, z, u, v, w) - b[18]) / vel2);
+    kick(b, i, x, y, z, -u * k, -v * k, -w * k);
+    p[0] += u * k / p[13];
+    p[1] += v * k / p[13];
+    p[2] += w * k / p[13];
+    p[12] = 0.;
+    p[8] = X;
+    p[9] = Y;
+    p[10] = Z;
+    CONE[0] += 1.;
+    CONE[1] -= v * k;
+    CONE[2] += normal * k;
+    CONE[3] += 0.5 * k * vel2;
+    true
+}
+#[inline(never)]
+unsafe fn collide(
+    i: usize,
+    p: &mut Grain,
+    dt: f64,
+    h: f64,
+    now: usize,
+    row: &mut [f64; 10],
+) -> i32 {
+    let a = GUIDES.get_unchecked(i);
+    let b = BEARINGS.get_unchecked_mut(a[1] as usize);
+    let rot = POSE.get_unchecked(i);
+    let r = rot.get_unchecked(now + 3..now + 12);
+    let f = META.get_unchecked(i);
+    let s = RESULT[1];
+    let nx = s * r[3];
+    let ny = s * r[4];
+    let nz = s * r[5];
+    let half = TR.get_unchecked(i)[0];
+    let L = f[0] + RESULT[3] - b[3];
+    let M = a[0] + s * half - b[4];
+    let N = f[1] + RESULT[4] - b[5];
+    let x = L * r[0] + M * r[3] + N * r[6];
+    let y = L * r[1] + M * r[4] + N * r[7];
+    let z = L * r[2] + M * r[5] + N * r[8];
+    let vx = p[0] - b[6] - b[10] * z + b[11] * y;
+    let vy = p[1] - b[7] - b[11] * x + b[9] * z;
+    let vz = p[2] - b[8] - b[9] * y + b[10] * x;
+    let vn = nx * vx + ny * vy + nz * vz;
+    let rem = dt * (1. - RESULT[0]);
+    let mut push = h + half - RESULT[2];
+    let mut id = -1;
+    if vn < 0. {
+        let mat = (p[15] * 64. + b[20]) as usize;
+        let e = if vn < -1.13 { RESTITUTION[mat] } else { 0. };
+        let inv = 1. / p[13];
+        let j = -vn * (1. + e) / (inv + rhs(b, x, y, z, nx, ny, nz));
+        p[0] += nx * j * inv;
+        p[1] += ny * j * inv;
+        p[2] += nz * j * inv;
+        kick(b, i, x, y, z, -nx * j, -ny * j, -nz * j);
+        push -= vn * e * rem;
+        CONE[0] += 1.;
+        CONE[1] -= ny * j;
+        CONE[2] += j;
+        CONE[3] -= 0.5 * j * (1. - e) * vn;
+        let u = p[0] - b[6] - b[10] * z + b[11] * y;
+        let v = p[1] - b[7] - b[11] * x + b[9] * z;
+        let w = p[2] - b[8] - b[9] * y + b[10] * x;
+        let nd = nx * u + ny * v + nz * w;
+        let mut A = u - nd * nx;
+        let mut C = v - nd * ny;
+        let mut D = w - nd * nz;
+        let speed = sqrt(A * A + C * C + D * D);
+        if speed > 1e-5 {
+            A /= speed;
+            C /= speed;
+            D /= speed;
+            let k = (FRICTION[mat] * j).min(speed / (inv + rhs(b, x, y, z, A, C, D)));
+            p[0] -= A * k * inv;
+            p[1] -= C * k * inv;
+            p[2] -= D * k * inv;
+            p[8] -= A * k * inv * rem;
+            p[9] -= C * k * inv * rem;
+            p[10] -= D * k * inv * rem;
+            kick(b, i, x, y, z, A * k, C * k, D * k);
+            CONE[1] += C * k;
+        }
+        if vn < -0.3 {
+            p[12] *= 0.55;
+        }
+        if ny > 0.67 && vn > -1.1 && speed < 0.28 && b[19] > 12. * p[13] {
+            row[5] = L + b[3];
+            row[6] = N + b[5];
+            row[7] = s;
+            id = i as i32;
+        }
+    }
+    p[8] += nx * push;
+    p[9] += ny * push;
+    p[10] += nz * push;
+    id
+}
+#[rustfmt::skip]
+#[inline(always)]fn phase(x:f64,shift:i32)->f64{
+ let theta=x*0.6366197723675814;
+ let n=floor(theta);
+ let k=if theta-n>=0.5{n+1.}else{n};
+ let t=(x-k*1.5707963267341256)-k*6.077100506506192e-11;
+ let q=((k as i32)+shift)&3;let v=t*t;
+ let z=if q&1!=0{
+  1.-v*(0.5-v*(1./24.-v*(1./720.-v*(1./40320.-v*(1./3628800.-v*(1./479001600.-v*(1./87178291200.-v/20922789888000.)))))))
+ }else{
+  t*(1.-v*(1./6.-v*(1./120.-v*(1./5040.-v*(1./362880.-v*(1./39916800.-v*(1./6227020800.-v*(1./1307674368000.-v/355687428096000.))))))))
+ };
+ if q>1{-z}else{z}
+}
+
+// The solid world's skyline excludes the complete horizontal footprint,
+// including both side cells on a diagonal. All widths are the values
+// used by the physical spatial index. The resting map is conservative.
+// Uncertain support is always delegated to the ordinary game solver.
+#[no_mangle]
+pub static mut ROOF: [f32; 28672] = [0.; 28672];
+#[no_mangle]
+pub static mut BOUNDS: [[f64; 8]; 8192] = [[0.; 8]; 8192];
+#[no_mangle]
+pub static mut SHELF: [u32; 4096] = [0; 4096];
+#[no_mangle]
+pub static mut SLICE: [u32; 393216] = [0; 393216];
+#[no_mangle]
+pub static mut DORMANT: [u32; 256] = [0; 256];
+#[no_mangle]
+pub static mut LOWER: [u16; 1024] = [0; 1024];
+#[no_mangle]
+pub static mut UPPER: [u16; 1024] = [0; 1024];
+#[inline(always)]
+unsafe fn clear(x: f64, y: f64, z: f64, u: f64, w: f64) -> bool {
+    if y < 0. {
+        return false;
+    }
+    let i = floor(x) as i32;
+    let k = floor(z) as i32;
+    let p = floor(u) as i32;
+    let q = floor(w) as i32;
+    if i.min(p) < -64
+        || i.max(p) >= 64
+        || k.min(q) < -160
+        || k.max(q) >= 64
+        || (p - i).abs() > 1
+        || (q - k).abs() > 1
+    {
+        return false;
+    }
+    let a = i + 64 + (k + 160) * 128;
+    let b = p + 64 + (q + 160) * 128;
+    let h = y * 80.;
+    if h <= *ROOF.get_unchecked(a as usize) as f64 || h <= *ROOF.get_unchecked(b as usize) as f64 {
+        return false;
+    }
+    i == p
+        || k == q
+        || h > *ROOF.get_unchecked((a + p - i) as usize) as f64
+            && h > *ROOF.get_unchecked((b + i - p) as usize) as f64
+}
+// A grain that missed a real body can leave a one-axis certificate
+// for later grains in this pass. The rank is checked even on a wrapped
+// slot. A wake can remove a support but never moves its solid mid-pass.
+#[no_mangle]
+pub static mut BED_RANKS: [u16; 512] = [0; 512];
+#[no_mangle]
+pub static mut BED_LIMITS: [[f64; 9]; 512] = [[0.; 9]; 512];
+#[inline(always)]
+unsafe fn rest(x: f64, y: f64, z: f64, stride: usize) -> i32 {
+    let col = ((floor(x) as i32 & 63) + ((floor(z) as i32 & 63) << 6)) as usize;
+    let flag = 1u32 << ((floor(y * 2.) as i32) & 31);
+    if *SHELF.get_unchecked(col) & flag == 0 {
+        return 0;
+    }
+    let ix = (floor(x * 6.) as i32 & 511) as usize;
+    let xx = ix * stride;
+    let yy = (((floor(y * 6.) as i32 & 511) + 512) as usize) * stride;
+    let zz = (((floor(z * 6.) as i32 & 511) + 1024) as usize) * stride;
+    // Use the same unwrapped half-metre interval as Mechanics.bed.
+    // A body outside the district can still be hit by a flying grain.
+    let strip = floor(x * 2.) as i32;
+    let (lo, hi) = if (-512..512).contains(&strip) {
+        let k = (strip + 512) as usize;
+        (LOWER[k] as usize, UPPER[k] as usize)
+    } else {
+        (0, stride)
+    };
+    for j in lo..hi {
+        let mut bits = SLICE[xx + j] & SLICE[yy + j] & SLICE[zz + j] & DORMANT[j];
+        while bits != 0 {
+            let l = bits.trailing_zeros();
+            let rank = j * 32 + l as usize;
+            bits &= bits - 1;
+            let a = BOUNDS.get_unchecked(rank);
+            if a[6] != 0.
+                && x >= a[0]
+                && x <= a[1]
+                && y >= a[2]
+                && y <= a[3]
+                && z >= a[4]
+                && z <= a[5]
+            {
+                let index = rank & 511;
+                if BED_RANKS[index] as usize == rank + 1 {
+                    let p = &BED_LIMITS[index];
+                    let t = (p[3] + (x - p[0]) * p[4] + (y - p[1]) * p[5]
+                        + (z - p[2]) * p[6]) * 80.;
+                    if t < p[7] || t >= p[8] {
+                        continue;
+                    }
+                }
+                return rank as i32 + 1;
+            }
+        }
+    }
+    0
+}
+
+// Long bearing patches read the granular pass's existing terrain bands.
+// Only their fixed transforms and the broad phase are read here. A wake
+// during collection changes neither. The caller checks each live span,
+// applies every impulse, and can stop early at its original contact cap.
+// Each retained point therefore also carries the minimum through *that*
+// point, not the minimum of the entire array.
+const POINTS: usize = 256;
+#[no_mangle]
+pub static mut LOCAL: [[f32; 3]; POINTS] = [[0.; 3]; POINTS];
+#[no_mangle]
+pub static mut SEEN: [u32; POINTS] = [0; POINTS];
+#[no_mangle]
+pub static mut AXES: [f64; 9] = [0.; 9];
+#[no_mangle]
+pub static mut HEIGHTS: [u8; 512 * 896] = [0; 512 * 896];
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Point {
+    x: f64,
+    y: f64,
+    z: f64,
+    low: f64,
+    flags: u32,
+    pad: u32,
+}
+#[no_mangle]
+pub static mut NEAR: [Point; POINTS + 1] = unsafe { core::mem::zeroed() };
+
+#[inline(always)]
+unsafe fn solid(x: f64, y: f64, z: f64, detail: u32) -> bool {
+    if !(x >= -64. && x < 64. && y >= -4. && y < 68. && z >= -160. && z < 64.) {
+        return !fringe_air(floor(x) as i32, floor(y) as i32, floor(z) as i32);
+    }
+    let (i, j, k) = (floor(x), floor(y), floor(z));
+    let slot = i as i32 + 64 + (k as i32 + 160) * 128 + (j as i32 + 4) * 28672;
+    let interval = BLOCKS[slot as usize];
+    let h = (y * 80. - j * 80.) * 2.;
+    interval != 0 && h >= (interval & 255) as f64 && h < (interval >> 8) as f64
+        && (detail == 0 || !empty_rows(slot, i, j, k, x, y, z, x, y, z))
+}
+#[inline(always)]
+unsafe fn bearing(x: f64, y: f64, z: f64) -> bool {
+    if !(x >= -63.75 && x < 63.75 && z >= -159.75 && z < 63.75) {
+        return true;
+    }
+    let slot = floor(x * 4.) as i32 + 256 + (floor(z * 4.) as i32 + 640) * 512;
+    y * 16. < HEIGHTS[slot as usize] as f64 - 64.
+}
+#[no_mangle]
+pub unsafe extern "C" fn points(
+    ox: f64, oy: f64, oz: f64, mut low: f64, sky: f64, floor_y: f64,
+    bed: f64, start: usize, end: usize, outer: usize, stamp: u32,
+    mask: u32, phase: u32, high: u32, detail: u32,
+) -> i32 {
+    if end > POINTS {
+        return -1;
+    }
+    let r = AXES;
+    let mut n = 0;
+    for i in start..end {
+        if mask != 0 && i >= outer && SEEN[i] < stamp.saturating_sub(3)
+            && (i as u32).wrapping_add(phase) & mask != 0 {
+            continue;
+        }
+        let p = LOCAL[i];
+        let u = p[0] as f64;
+        let v = p[1] as f64;
+        let w = p[2] as f64;
+        let y = oy + u * r[1] + v * r[4] + w * r[7];
+        if y < low {
+            low = y;
+        }
+        if y > sky && y >= bed && y >= floor_y {
+            continue;
+        }
+        let x = ox + u * r[0] + v * r[3] + w * r[6];
+        let z = oz + u * r[2] + v * r[5] + w * r[8];
+        let mut flags = 0;
+        if y < floor_y || y <= sky && solid(x, y, z, detail) {
+            flags = 256;
+        }
+        if y < bed && (high == 0 || bearing(x, y, z)) {
+            flags |= 512;
+        }
+        if flags != 0 {
+            NEAR[n] = Point { x, y, z, low, flags: flags | i as u32, pad: 0 };
+            n += 1;
+        }
+    }
+    NEAR[n].low = low;
+    (n * 5) as i32
+}
+
+// A host transition is needed exactly when the support has changed,
+// a static sweep or contact might be needed, or the JS ride state must
+// change. The original landing routine remains the sole owner of the
+// ordered deposit, support, dust and wake queues.
+const PAGES: usize = 512 * 896;
+const ROWS: usize = 131072;
+#[no_mangle]
+pub static mut PILES: [u32; PAGES] = [0; PAGES];
+#[no_mangle]
+pub static mut LEVEL: [[f64; 2]; ROWS] = [[0.; 2]; ROWS];
+#[no_mangle]
+pub static mut WATCH: [u16; ROWS] = [0; ROWS];
+#[no_mangle]
+pub static mut ACTIVE: [u32; 65536] = [0; 65536];
+#[no_mangle]
+pub static mut TOP: [f64; 1] = [0.; 1];
+#[no_mangle]
+pub static mut SLEEP_XZ: [u32; 65536] = [0; 65536];
+#[no_mangle]
+pub static mut TAPE: [u16; 16384] = [0; 16384];
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn arrive(i: usize, ride: i32, ox: f64, oy: f64, oz: f64, h: f64, open: i32, hint: i32) -> i32;
+}
+#[inline(always)]
+unsafe fn emit(which: usize, tail: &mut usize, limit: usize, sleep: bool) {
+    print(&LANE[which], which);
+    if sleep {
+        WORDS[which * 3 + 2] |= 0x80000000;
+        SLEEP_XZ[which] = WORDS[which * 3];
+    }
+    if *tail < limit {
+        TAPE[*tail] = which as u16;
+        *tail += 1;
+    }
+}
+
+#[no_mangle]
+pub static mut CUTS: [[[f64; 4]; 5]; LIMIT*2] = [[[0.; 4]; 5]; LIMIT*2];
+#[no_mangle]
+pub static mut LOCKED: [u16; PARTICLES] = [0; PARTICLES];
+#[no_mangle]
+pub static mut HITCH: [[f64; 3]; PARTICLES] = [[0.; 3]; PARTICLES];
+#[no_mangle]
+pub static mut TICKETS: [f64; 65536] = [0.; 65536];
+
+#[no_mangle]
+pub static mut RESTS: [u32; BURST] = [0; BURST];
+// Same bit address as fringe() in space.js. Only the sparse half of
+// the map is here. A segment on a district seam uses the full test.
+#[no_mangle]
+pub static mut FRINGE: [u32; 512 * 512 * 2] = [0; 512 * 512 * 2];
+#[inline(always)]
+unsafe fn fringe_air(i:i32, j:i32, k:i32) -> bool {
+    if !(-256..256).contains(&i) || !(-256..256).contains(&k) || !(0..64).contains(&j) ||
+        (-64..64).contains(&i) && (-160..64).contains(&k) { return false; }
+    let at = (i & 511) + ((k & 511) << 9) + ((j >> 5) << 18);
+    FRINGE[at as usize] & (1 << (j & 31)) == 0
+}
+#[no_mangle]
+pub static mut BLOCKS: [u16; 128 * 224 * 72] = [0; 128 * 224 * 72];
+#[inline(never)]
+unsafe fn clear_crossing(x: f64, y: f64, z: f64, u: f64, v: f64, w: f64) -> bool {
+    // A chip below a roof can cross a metre boundary in free air.
+    // Include the complete swept box, even its unvisited corners and
+    // both faces of a grid-plane contact. Band limits are rounded out
+    // at insertion, and stale limits after a cut can only say "maybe".
+    let xa = floor(x.min(u) - 1e-8) as i32;
+    let xb = floor(x.max(u) + 1e-8) as i32;
+    let za = floor(z.min(w) - 1e-8) as i32;
+    let zb = floor(z.max(w) + 1e-8) as i32;
+    let lower = y.min(v) - 1e-7;
+    let upper = y.max(v) + 1e-7;
+    let ya = floor(lower) as i32;
+    let yb = floor(upper) as i32;
+    if xa < -256 || xb >= 256 || za < -256 || zb >= 256 || ya < -4 || yb >= 68 ||
+        xb - xa > 1 || yb - ya > 1 || zb - za > 1 { return false; }
+    if xa < -64 || xb >= 64 || ya < -4 || yb >= 68 || za < -160 || zb >= 64 {
+        for iy in ya..=yb {
+            for iz in za..=zb {
+                for ix in xa..=xb {
+                    if !fringe_air(ix, iy, iz) { return false; }
+                }
+            }
+        }
+        return true;
+    }
+    for iy in ya..=yb {
+        let lo = (lower - iy as f64) * 160.;
+        let hi = (upper - iy as f64) * 160.;
+        let origin = 64 + 128 * 160 + (iy + 4) * 28672;
+        for iz in za..=zb {
+            let row = (origin + 128 * iz) as usize;
+            for ix in xa..=xb {
+                let idx = row as i32 + ix;
+                let band = BLOCKS[idx as usize];
+                // Bounds outside this metre saturate to its outer
+                // face. Include both sides when a path grazes a seam.
+                if band != 0 && lo <= (band >> 8) as f64 && hi >= (band & 255) as f64
+                    && !empty_rows(idx, ix as f64, iy as f64, iz as f64, x, y, z, u, v, w) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+#[inline(always)]
+unsafe fn vacant(x: f64, y: f64, z: f64, u: f64, v: f64, w: f64) -> bool {
+    let i = floor(u);
+    let j = floor(v);
+    let k = floor(w);
+    if x < i
+        || x >= i + 1.
+        || y < j
+        || y >= j + 1.
+        || z < k
+        || z >= k + 1.
+    {
+        return clear_crossing(x, y, z, u, v, w);
+    }
+    if u < i + 1e-8
+        || u > i + 1. - 1e-8
+        || v < j + 1e-8
+        || v > j + 1. - 1e-8
+        || w < k + 1e-8
+        || w > k + 1. - 1e-8
+    { return false; }
+    if i < -64.
+        || i >= 64.
+        || j < -4.
+        || j >= 68.
+        || k < -160.
+        || k >= 64.
+    {
+        return fringe_air(i as i32, j as i32, k as i32);
+    }
+    let idx = i as i32 + 64 + (k as i32 + 160) * 128 + (j as i32 + 4) * 28672;
+    let band = BLOCKS[idx as usize];
+    if band == 0
+        || y.min(v) > j + ((band >> 8) as f64) * 0.00625 + 0.0000001
+        || y.max(v) < j + ((band & 255) as f64) * 0.00625 - 0.0000001 {
+        return true;
+    }
+    empty_rows(idx, i, j, k, x, y, z, u, v, w)
+}
+#[inline(never)]
+unsafe fn empty_rows(idx:i32, i:f64, j:f64, k:f64, x:f64, y:f64, z:f64, u:f64, v:f64, w:f64) -> bool {
+    // Four adjacent tags fit a single SIMD load. No replacement
+    // guess can decide a hit: the original metre key has to match.
+    use core::arch::wasm32::{v128, v128_load, i32x4_splat, i32x4_eq, i32x4_bitmask};
+    let group = ((idx as u32).wrapping_mul(2654435769) >> 20) as usize * 4;
+    let keys = v128_load(CARD.as_ptr().add(group).cast::<v128>());
+    let bits = i32x4_bitmask(i32x4_eq(keys, i32x4_splat(idx + 1)));
+    if bits == 0 { return false; }
+    let slot = group + bits.trailing_zeros() as usize;
+    let left = (((x.min(u)-i-1e-8)*8.) as usize).min(7);
+    let right = (((x.max(u)-i+1e-8)*8.) as usize).min(7);
+    let front = (((z.min(w)-k-1e-8)*8.) as usize).min(7);
+    let back = (((z.max(w)-k+1e-8)*8.) as usize).min(7);
+    let lo = ((y.min(v)-j-1e-8)*32.) as u32;
+    let hi = (((y.max(v)-j+1e-8)*32.) as u32).min(31);
+    let mask = (u32::MAX << lo.min(31)) & (u32::MAX >> (31-hi));
+    let face = &SECTIONS[slot];
+    for zz in front..=back {
+        for xx in left..=right {
+            if *face.get_unchecked(zz*8+xx) & mask != 0 { return false; }
+        }
+    }
+    true
+}
+
+// A cache of visited cells, each described by 8 x 8 stacks of 32 bits.
+// The coarse envelope only discards empty swept volumes. Every possible
+// hit still visits the actual ordered spans, even for sub-mm grazing.
+#[no_mangle]
+pub static mut CARD: [u32; 16384] = [0; 16384];
+#[no_mangle]
+pub static mut TALLY: [u32; 4096] = [0; 4096];
+static mut SECTIONS: [[u32; 64]; 16384] = [[0; 64]; 16384];
+#[no_mangle]
+pub unsafe extern "C" fn raster(key:u32, slot:usize, total:usize) {
+    if slot >= 16384 || total > 4096 || total & 1 != 0 { return; }
+    let face=&mut SECTIONS[slot];
+    face.fill(0);
+    for i in (0..total).step_by(2) {
+        let a=TALLY[i]; let b=TALLY[i+1];
+        let x=(a&1023)/80; let u=(b&1023)/80;
+        let y=((a>>10)&1023)/20; let v=((b>>10)&1023)/20;
+        let z=(a>>20)/80; let w=(b>>20)/80;
+        if u>=8 || v>=32 || w>=8 || x>u || y>v || z>w { CARD[slot]=0;return; }
+        let mask=(u32::MAX << y) & (u32::MAX >> (31-v));
+        for row in z..=w {
+            for col in x..=u {
+                *face.get_unchecked_mut((row*8+col) as usize)|=mask;
+            }
+        }
+    }
+    CARD[slot]=key+1;
+}
+#[inline(always)]
+unsafe fn clear_or_bounce(
+    p: &mut Grain,
+    which: usize,
+    sole: f64,
+    before: f64,
+    h: f64,
+    base: f64,
+    frame: u32,
+    ride: bool,
+    dust: bool,
+    crowded: bool,
+) -> bool {
+    let i = floor(p[8] * 4.) as i32;
+    let j = floor(p[10] * 4.) as i32;
+    if i < -256 || i >= 256 || j < -640 || j >= 256 {
+        return false;
+    }
+    let key = ((i + 256) + ((j + 640) << 9)) as usize;
+    let row = PILES[key] as usize;
+    let mut foot = base + 0.02;
+    if row != 0 {
+        if row >= ROWS {
+            return false;
+        }
+        let watch = WATCH[row] as usize;
+        if watch == 0 || ACTIVE[watch] != frame {
+            return false;
+        }
+        let cell = &LEVEL[row];
+        if before < cell[1] - 0.125 {
+            return false;
+        }
+        if sole <= cell[0] + 0.004 && before >= cell[1] - 0.148 && cell[0] > foot - 0.013 {
+            foot = cell[0];
+        }
+    }
+    if p[1] > 0. || sole > foot {
+        RESTS[which] = 0;
+        return true;
+    }
+    // A dense heap can hold a clast on this contact. Let the ordered
+    // material solver decide, just as for direct pavement collisions.
+    if ride || dust && p[1] < -1.91 ||
+        crowded && row != 0 && p[14] > 0.28 && p[5] > 0.053 && p[3] > 0.05 && p[1] < 0. {
+        return false;
+    }
+    let vx = p[0] * 0.67;
+    let vy = p[1] * -0.21;
+    let vz = p[2] * 0.67;
+    let next =
+        RESTS[which] + (p[7] == 30. || vx.abs() + vz.abs() + vy.abs() < 0.48 || p[3] > 6.) as u32;
+    if next >= 3 {
+        return false;
+    }
+    p[9] = foot + h;
+    p[0] = vx;
+    p[1] = vy;
+    p[2] = vz;
+    p[12] *= 0.41;
+    RESTS[which] = next;
+    true
+}
+
+// One ordered consolidation, from the first moving cloud through the
+// final settled width. Grains in the same bin always test the original
+// first owner, even after a rejected merge or a change of its centre.
+// Only a successful merge changes the live count used by the cutoff.
+mod regroup {
+    use super::*;
+    const N: usize = BURST;
+    const MOVING: u8 = 1;
+    const HOLE: u8 = 2;
+    const ENLARGED: u8 = 4;
+    const BINS: usize = (2 * N).next_power_of_two();
+    static mut FIRST: [u32; BINS] = [0; BINS];
+    static mut KEYS: [f64; N] = [0.; N];
+    static mut LAST: [u32; N] = [0; N];
+    #[no_mangle]
+    pub static mut UNITS: [f64; N] = [0.; N];
+    #[no_mangle]
+    pub static mut DENSITIES: [f64; 64] = [0.; 64];
+    #[no_mangle]
+    pub static mut STATUS: [u8; N] = [0; N];
+    #[no_mangle]
+    pub static mut GRANTS: [[u32; 2]; N] = [[0,0]; N];
+    #[no_mangle]
+    pub static mut CHAIN: [u32; N] = [0; N];
+    #[no_mangle]
+    pub static mut MERGE_INFO: [u32; 12] = [0; 12];
+
+
+    // Stable piles only need buckets whose members moved or changed.
+    // These hash values are conservative: a collision admits extra
+    // members, but the full decimal key still decides every merge.
+    const GRID: [f64; 4] = [0.284, 0.468, 0.695, 0.927];
+    static mut OLD_KEYS: [[u16; 4]; N] = [[0; 4]; N];
+    static mut INDEXED: [u8; N] = [0; N];
+    static mut REVISIT: [[u32; N / 32]; 4] = [[0; N / 32]; 4];
+    static mut DIRTY: [usize; 4] = [0; 4];
+    #[no_mangle]
+    pub static mut ALTERED: [u32; N / 32] = [0; N / 32];
+
+    #[inline(always)]
+    unsafe fn bucket(i: usize, j: usize) -> u16 {
+        let p = &LANE[i];
+        let s = 1. / GRID[j];
+        let key = (floor(p[8]*s)+(floor(p[10]*s)+floor(p[9]*s)*16384.)*16384.)*64. + p[15];
+        // Math.imul(key / 2^32, ...) truncates toward zero for a
+        // negative key, unlike the arithmetic right shift of an i64.
+        let bits = key as i64;
+        let h = (bits as u32).wrapping_mul(0x9e3779b1)
+            ^ ((bits / 4294967296) as u32).wrapping_mul(0x85ebca77);
+        (h ^ (h >> 16)) as u16
+    }
+
+    #[inline(always)]
+    unsafe fn mark(j: usize, key: u16) {
+        let bit = 1 << (key & 31);
+        let word = &mut REVISIT[j][key as usize >> 5];
+        DIRTY[j] += (*word & bit == 0) as usize;
+        *word |= bit;
+    }
+
+    unsafe fn initialize(n: usize) {
+        ALTERED.fill(0);
+        DIRTY.fill(0);
+        for mask in &mut REVISIT { mask.fill(0); }
+        INDEXED.fill(0);
+        for i in 0..n {
+            if STATUS[i] & (MOVING|HOLE) == 0 {
+                for j in 0..4 { OLD_KEYS[i][j] = bucket(i,j); }
+                INDEXED[i] = 1;
+            }
+        }
+    }
+
+    unsafe fn refresh(n: usize) {
+        for w in 0..(n+31)/32 {
+            let mut bits = ALTERED[w];
+            if bits == 0 { continue; }
+            ALTERED[w] = 0;
+            while bits != 0 {
+                let i = 32*w + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                if i >= n { continue; }
+                if INDEXED[i] != 0 {
+                    for j in 0..4 { mark(j, OLD_KEYS[i][j]); }
+                }
+                let keep = STATUS[i] & (MOVING | HOLE) == 0;
+                INDEXED[i] = keep as u8;
+                if keep {
+                    for j in 0..4 {
+                        let key = bucket(i, j);
+                        OLD_KEYS[i][j] = key;
+                        mark(j, key);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn changed(before: usize, end: usize) {
+        for k in before..end {
+            let a = GRANTS[k][1] as usize;
+            let b = GRANTS[k][0] as usize;
+            ALTERED[a >> 5] |= 1 << (a & 31);
+            ALTERED[b >> 5] |= 1 << (b & 31);
+        }
+    }
+
+    // Match scalar.js including its single-precision seed. The four
+    // refinements use separate double operations, in program order.
+    #[inline(always)]
+    fn cube_root(x: f64) -> f64 {
+        if x == 0. { return 0.; }
+        let bits = (x as f32).to_bits() / 3 + 709921077;
+        let mut r = f32::from_bits(bits) as f64;
+        for _ in 0..4 { r = (2. * r + x / (r * r)) / 3.; }
+        r
+    }
+
+    #[inline(always)]
+    unsafe fn take<const HOT: bool>(b: usize, i: usize, width: f64, unit: f64) -> bool {
+        let p = &LANE[i];
+        let a = &LANE[b];
+        if HOT && (a[1]-p[1]).abs() + (a[0]-p[0]).abs() + (a[2]-p[2]).abs() > width * 15. + 0.5 {
+            return false;
+        }
+        let cells = UNITS[i] + UNITS[b];
+        if cells * unit > width * width * width * 1.92 { return false; }
+        let kg = p[13] + a[13];
+        let fraction = p[13] / kg;
+        UNITS[b] = cells;
+        // The source slot always follows its anchor. Keep their two
+        // row borrows disjoint while updating the anchor in place.
+        let (prefix, rest) = LANE.split_at_mut(i);
+        let row = &mut prefix[b];
+        let source = &rest[0];
+        row[13] = kg;
+        let d = cube_root(kg / DENSITIES[row[15] as usize]);
+        row[5] = d;
+        let diameter = rounded_word(d * 16384.).min(65535) as u32;
+        MARKS[b] = (MARKS[b] & 0xffff0000) | diameter;
+        row[8] += fraction * (source[8] - row[8]);
+        row[10] += fraction * (source[10] - row[10]);
+        row[9] += fraction * (source[9] - row[9]);
+        if HOT {
+            row[0] += (source[0] - row[0]) * fraction;
+            row[1] += (source[1] - row[1]) * fraction;
+            row[2] += (source[2] - row[2]) * fraction;
+            row[12] += (source[12] - row[12]) * fraction;
+            row[3] = row[3].min(source[3]);
+            RESTS[b] = 0;
+        } else {
+            // Concatenate the original owners, not their potentially
+            // long contribution lists. Zero terminates each chain.
+            let tail = if STATUS[b] & ENLARGED != 0 { LAST[b] as usize } else { b };
+            CHAIN[tail] = i as u32 + 1;
+            LAST[b] = if STATUS[i] & ENLARGED != 0 { LAST[i] } else { i as u32 };
+        }
+        STATUS[b] |= ENLARGED;
+        STATUS[i] |= HOLE;
+        true
+    }
+
+    unsafe fn sweep<const HOT: bool>(n: usize, width: f64, begin: usize, stop: usize, unit: f64,
+        selected: usize) -> usize {
+        let cap = (n * 2).next_power_of_two().max(1024);
+        FIRST[..cap].fill(0);
+        let scale = 1. / width;
+        let mut cursor = begin;
+        for i in 0..n {
+            if STATUS[i] & (MOVING | HOLE) != HOT as u8 { continue; }
+            if !HOT && selected < 4 {
+                let key = OLD_KEYS[i][selected] as usize;
+                if REVISIT[selected][key >> 5] & (1 << (key & 31)) == 0 { continue; }
+            }
+            let row = &LANE[i];
+            if row[5] > width * 1.55 { continue; }
+            let x = floor(row[8] * scale);
+            let y = floor(row[9] * scale);
+            let z = floor(row[10] * scale);
+            let key = (x + (z + y * 16384.) * 16384.) * 64. + row[15];
+            let bits = key as i64 as u64;
+            let h = (bits as u32).wrapping_mul(0x9e3779b1)
+                ^ ((bits >> 32) as u32).wrapping_mul(0x85ebca77);
+            let mut j = ((h ^ (h >> 16)) as usize) & (cap - 1);
+            loop {
+                let first = FIRST[j];
+                if first == 0 {
+                    FIRST[j] = i as u32 + 1;
+                    KEYS[i] = key;
+                    break;
+                }
+                let b = (first - 1) as usize;
+                if KEYS[b] == key {
+                    if take::<HOT>(b, i, width, unit) {
+                        GRANTS[cursor] = [i as u32, b as u32];
+                        cursor += 1;
+                        if cursor >= stop { return cursor; }
+                    }
+                    break;
+                }
+                j = (j + 1) & (cap - 1);
+            }
+        }
+        cursor
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn regroup(n: usize, moving: usize, hot: u32, coarsen: usize,
+        goal: usize, unit: f64, mode: usize) -> i32 {
+        if n > N || moving > n || (hot != 0 && moving <= 17300) { return -1; }
+        STATUS[..n].fill(0);
+        CHAIN[..n].fill(0);
+        for k in 0..moving {
+            let i = ORDER[k] as usize;
+            if i >= n || STATUS[i] != 0 { return -1; }
+            STATUS[i] = MOVING;
+        }
+        let mut total = 0;
+        let mut changes = 0;
+        if hot != 0 {
+            total = sweep::<true>(n, 0.385, 0, moving - 17300, unit, 4);
+            changes += (total > 0) as u32;
+        }
+        MERGE_INFO[0] = total as u32;
+        MERGE_INFO[10] = moving as u32;
+        MERGE_INFO[1] = (n - total >= coarsen) as u32;
+        MERGE_INFO[3] = 0;
+        let mut indexed = mode == 2;
+        if indexed && (n-total >= coarsen || total > 0) { refresh(n); }
+        if n - total >= coarsen {
+            let stop = n.saturating_sub(goal);
+            let ready = indexed;
+            if !indexed && mode == 1 && n-total >= 60160 {
+                initialize(n);
+                indexed = true;
+            }
+            for (j, width) in GRID.iter().enumerate() {
+                let before = total;
+                if !ready || DIRTY[j] != 0 {
+                    let select = if ready && DIRTY[j] <= 6000 { j } else { 4 };
+                    total = sweep::<false>(n, *width, total, stop, unit, select);
+                    if ready { DIRTY[j] = 0; REVISIT[j].fill(0); }
+                    if indexed { changed(before, total); }
+                }
+                changes += (total != before) as u32;
+                MERGE_INFO[3] += 1;
+                MERGE_INFO[4+j] = total as u32;
+                if total >= stop { indexed = false; break; }
+                if ready && total != before { refresh(n); }
+            }
+            if indexed && !ready { refresh(n); }
+        }
+        // Match Chips.compact's rare overflow walk exactly. No index is
+        // live in this case. A width first merges moving material, then
+        // sleepers. Each pass stops at the same survivor count as the
+        // expandable JS path. Only the source indices need extra bits.
+        if n - total > PARTICLES {
+            indexed = false;
+            let mut width = 0.59;
+            let stop = n - 58000;
+            while n - total > PARTICLES {
+                let saved = total;
+                total = sweep::<true>(n, width, saved, stop, unit, 4);
+                MERGE_INFO[0] += (total - saved) as u32;
+                changes += (total != saved) as u32;
+                let before = total;
+                total = sweep::<false>(n, width, before, stop, unit, 4);
+                changes += (total != before) as u32;
+                width *= 1.6;
+            }
+        }
+        MERGE_INFO[8] = indexed as u32;
+        MERGE_INFO[9] = total as u32;
+        MERGE_INFO[2] = changes;
+        total as i32
+    }
+
+    // Copy each survivor once. Unwritten rows and changed diameters
+    // use exactly the normal output routine. The display journal gets
+    // one entry per shifted sleeper in the original order.
+    #[no_mangle]
+    pub unsafe extern "C" fn condense(n: usize, mut written: usize, limit: usize, gap: usize) -> usize {
+        let cold = MERGE_INFO[8] != 0;
+        let start = if cold {gap} else {0};
+        if cold {
+            // The stable prefix publishes enlarged grains in the order
+            // they first absorbed a neighbour, before any shifted rows.
+            for k in MERGE_INFO[0] as usize..MERGE_INFO[9] as usize {
+                let dest = GRANTS[k][1] as usize;
+                if dest < gap && STATUS[dest] & 16 == 0 {
+                    STATUS[dest] |= 16;
+                    emit(dest, &mut written, limit, true);
+                }
+            }
+        }
+        let mut tail = start;
+        for i in start..n {
+            let status = STATUS[i];
+            if status & HOLE != 0 { continue; }
+            if i != tail {
+                if cold { INDEXED[tail] = INDEXED[i]; OLD_KEYS[tail] = OLD_KEYS[i]; }
+                LANE[tail] = LANE[i];
+                UNITS[tail] = UNITS[i];
+                RESTS[tail] = RESTS[i];
+                MARKS[tail] = MARKS[i];
+                SLEEP_XZ[tail] = if i < PARTICLES { SLEEP_XZ[i] } else { 0 };
+            }
+            if status & MOVING != 0 {
+                // The old tail links are free once the support lists
+                // have been combined. Reuse them for the slot map.
+                LAST[i] = tail as u32;
+            } else {
+                let src = 3 * i;
+                if status & ENLARGED != 0 || i >= PARTICLES || WORDS[src + 2] & 0x80000000 == 0 {
+                    emit(tail, &mut written, limit, true);
+                } else if i != tail {
+                    let dst = 3 * tail;
+                    WORDS[dst] = WORDS[src];
+                    WORDS[dst + 1] = WORDS[src + 1];
+                    WORDS[dst + 2] = WORDS[src + 2];
+                    if written < limit {
+                        TAPE[written] = tail as u16;
+                        written += 1;
+                    }
+                }
+            }
+            tail += 1;
+        }
+        if cold { INDEXED[tail..n].fill(0); }
+        let mut active = 0;
+        for j in 0..MERGE_INFO[10] as usize {
+            let i = ORDER[j] as usize;
+            if STATUS[i] & HOLE != 0 { continue; }
+            let slot = if i < start { i } else { LAST[i] as usize };
+            ORDER[active] = slot as u32;
+            LOCKED[slot] = 0;
+            active += 1;
+        }
+        written
+    }
+}

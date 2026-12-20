@@ -1,0 +1,105 @@
+#cityChart #districtDiagram{pointer-events:auto;cursor:zoom-in}
+#cityChart #districtDiagram:hover{outline:1px solid #ffb060ab;border-radius:3px}
+#atlasPanel:focus{outline:none}
+#atlasPanel button:focus-visible{outline:2px solid #ffb060;outline-offset:-2px}
+#atlasToggle,#atlasPanel button{box-sizing:border-box;font-family:inherit;cursor:pointer;color:inherit}
+#atlasToggle{pointer-events:auto;display:flex;align-items:center;justify-content:center;gap:6px;width:100%;background:#ffffff0b;border:1px solid #ffffff14;color:#e1e5ed;padding:4px 2px;margin-top:7px;border-radius:5px;font-size:11px}
+#atlasToggle:hover,#atlasClose:hover,#atlasPanel #unpinCity:hover{color:#ffc489;background:#ffc48916;border-color:#f6b06964}
+#atlasToggle kbd,#atlasPanel kbd{font:600 10px/1.25 Consolas,monospace;color:#eed7be;border:1px solid #ffddad38;border-radius:3px;padding:0 3px}
+#atlasToggle svg{color:#ffb060}
+#atlasPanel[hidden],#navChip[hidden]{display:none!important}
+#atlasPanel{position:fixed;inset:0;z-index:32;display:grid;place-items:center;background:rgba(5,10,15,.69);color:#f8f6f2;--deep:#111920;--cream:#ffb977;--teal:#74d8c6;font:500 14px/1.44 "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;pointer-events:auto;user-select:none}
+#atlasSheet{height:min(89dvh,756px);width:min(94vw,894px);max-height:calc(100dvh - 20px);display:grid;grid-template-rows:56px minmax(0,1fr);border:1px solid #ffffff24;border-radius:15px;overflow:hidden;background:linear-gradient(136deg,#202832 0%,#10151c 80%);box-shadow:0 19px 74px #01050c7a}
+#atlasSheet[data-city="2"]{width:min(94vw,806px)}
+#atlasSheet header,#atlasSheet header>div,.mapFooter,.mapCaption{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#atlasSheet header{padding:0 20px;border-bottom:1px solid #ffffff18}
+#atlasName{font:800 16px Consolas,monospace;letter-spacing:1.6px;color:var(--cream)}
+#atlasExtent,#atlasClose{font-size:12px;color:#abb8c5}
+#atlasPanel #atlasClose,#atlasPanel #unpinCity{background:#ffffff09;border:1px solid #ffffff1f;border-radius:6px;font-weight:600;padding:6px 10px;color:#e5e3e0;white-space:nowrap}
+#atlasPanel #atlasClose kbd{margin-left:6px;padding:2px 4px}
+.mapMain{display:grid;grid-template-columns:minmax(0,1fr) 292px;min-height:0}
+.mapBody{display:flex;flex-direction:column;min-width:0;min-height:0;background-color:#0d151c;background-image:radial-gradient(#35424e6b .86px,transparent .86px);background-size:12px 12px;padding:14px 19px 0}
+#atlasPanel #atlasCanvas{flex:1 1 0%;width:100%;height:0;min-height:0;display:block;position:static;inset:auto;cursor:crosshair;touch-action:none}
+.atlasLegend{display:flex;align-items:center;justify-content:center;gap:15px;min-height:41px;font-size:11px;color:#c1ced6}
+.atlasLegend span{display:flex;align-items:center;gap:5px}
+#atlasObserver[hidden]{display:none}
+.atlasLegend #atlasObserver::before{background:#6ccbff;border-radius:50%}
+.atlasLegend span::before{content:"";width:7px;height:7px;border-radius:2px;background:#c57351}
+.atlasLegend span:nth-child(1)::before{background:#fff4d5;clip-path:polygon(50% 0,100% 100%,50% 80%,0 100%);width:10px;height:11px}
+.atlasLegend span:nth-child(2)::before{border-radius:50%;background:#7cdad2}
+.atlasLegend span:nth-child(3)::before{border-radius:50%;background:#ffbf6a}
+.mapDetails{min-height:0;border-left:1px solid #ffffff18;display:flex;flex-direction:column;padding:19px 15px 12px}
+.mapCaption strong{font-size:18px;font-weight:650;letter-spacing:.5px}
+.mapCaption span{font-size:11px;color:var(--teal);letter-spacing:.15em;display:flex;gap:5px;align-items:center}
+.mapCaption span::before{content:"";background:var(--teal);width:6px;height:6px;border-radius:50%;box-shadow:0 0 10px #65beaf84}
+.mapHint{color:#a4b2bf;font-size:12px;line-height:1.4;margin:5px 0 13px}
+#atlasList{display:flex;flex-direction:column;min-height:0;overflow:auto;overscroll-behavior:contain;flex:1;gap:3px;scrollbar-width:thin}
+#atlasList button{background:transparent;min-height:41px;flex:1;border:1px solid transparent;border-bottom-color:#ffffff0c;border-radius:6px;display:grid;grid-template-columns:30px 1fr auto;align-items:center;gap:10px;text-align:left;padding:4px 7px;font-size:13px}
+#atlasList button span b{font-weight:640}
+#atlasList button small{color:#98a9b8;display:block;margin-top:2px;font-size:10.5px}
+#atlasList button i,#atlasList button em{font:600 12px/1.44 Consolas,monospace;color:#cbd7e1;white-space:nowrap}
+#atlasList button i{padding:5px 0;background:#232f3b;border:1px solid #ffffff14;border-radius:5px;text-align:center;color:#c4ced9}
+#atlasList button.here i{color:#ffd4ab;background:#77442b;border-color:#ffa76069}
+#atlasList button:hover{background:#ffc1800c;border-color:#ffad6269}
+#atlasList button.selected{border-color:#6edaca7a;background:#76dcca16}
+#atlasList button.selected em{color:#8ef4dc}
+.mapFooter{border-top:1px solid #ffffff1a;min-height:39px;padding-top:11px;margin-top:8px;font-size:11.5px;color:#aebdc9}
+#atlasPanel #unpinCity{padding:5px 8px}
+#atlasPanel #unpinCity:disabled{opacity:.36;cursor:default}
+#navChip{position:fixed;z-index:7;top:348px;right:16px;padding:8px 9px;display:flex;align-items:center;gap:9px;width:146px;pointer-events:none;background:#0f191ff0;color:#f3eee2;border:1px solid #7fe0c058;border-radius:9px;font:600 12px/1.45 "Microsoft YaHei UI",sans-serif;box-shadow:0 4px 24px #0919233a}
+#navChip b{font-weight:600}
+#navDistance{display:block;font:600 11px/1.5 Consolas,monospace;color:#93e3d0}
+#navDial{height:29px;width:29px;flex:0 0 auto;display:grid;place-items:center;border:1px solid #8dded066;border-radius:50%;background:#80dcce15;color:#82e2cb}
+#navDial svg{width:16px;height:16px}
+#navChip.arrived #navDial svg{display:none}
+#navChip.arrived #navDial::before{content:"✓";font-size:16px}
+.guide-open #shiftDeck,.guide-open #navChip,.guide-open #cityChart{visibility:hidden}
+@media(max-height:700px){.mapDetails{padding:9px}.mapHint{margin:3px 0 6px}.mapCaption strong{font-size:16px}.mapFooter{padding-top:6px;margin-top:6px}.mapMain{grid-template-columns:minmax(0,1fr) 261px}#atlasSheet{height:95dvh;grid-template-rows:43px minmax(0,1fr)}#atlasList button{padding:3px 5px}}
+@media(max-width:760px),(max-height:560px){#navChip{right:10px;top:63px}.mapMain{grid-template-columns:minmax(0,1fr) 228px}.mapBody{padding:9px}.atlasLegend{gap:7px;font-size:10px;flex-wrap:wrap}.mapDetails{padding:10px}#atlasList button{gap:6px;padding:2px 3px;font-size:12px}#atlasExtent{display:none}}
+@media(max-width:545px){.mapMain{grid-template-columns:100%;grid-template-rows:minmax(0,1fr) 36%}.mapDetails{border-top:1px solid #ffffff19}.mapHint,.mapCaption{display:none}#atlasList{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}#atlasList button{grid-template-columns:27px 1fr;min-height:48px}#atlasList button em{display:none}.mapBody{padding-bottom:0}.atlasLegend{min-height:27px}}
+#atlasPanel [hidden]{display:none!important}
+#atlasPanel #atlasTools,.mapCaption div,#atlasTools div,.atlasReportTitle{display:flex;align-items:center;gap:4px}
+#atlasPanel #atlasTools{justify-content:space-between;padding:0 0 7px;gap:8px;min-height:28px}
+#atlasTools small{color:#96acbc;font-size:11px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#atlasTools button,.mapCaption button,#atlasLatest{font-size:12px;line-height:1.35;border:1px solid #c5dce32a;background:#192630;color:#d4e3e6;padding:5px 9px;border-radius:6px;white-space:nowrap}
+#atlasPanel #atlasFit{width:49px;font:600 12px/1.4 Consolas,monospace;padding:5px 1px}
+#atlasPanel #atlasIn,#atlasPanel #atlasOut{font:600 15px/1.1 Consolas,monospace;width:29px}
+#atlasPanel #atlasTools button:not(:disabled):hover,#atlasLatest:not(:disabled):hover,.mapCaption button:hover{border-color:#efb87cb0}
+#atlasPanel #atlasCanvas.drag{cursor:grabbing}
+#atlasPanel #atlasCanvas.free{cursor:grab}
+#atlasPanel button:disabled{opacity:.5;cursor:default}
+.atlasLegend{gap:13px}
+.atlasLegend span:nth-child(4)::before{background:transparent;border:1.65px solid #f48c89;border-radius:50%;box-sizing:border-box}
+.mapCaption button{background:none;border-color:transparent;color:#9eaebc;padding:6px 11px;font-size:14px;font-weight:600}
+#atlasPanel .mapCaption [aria-pressed=true]{border-color:#e4b77a47;background:#ecaa641a;color:#ffcc94}
+#atlasConditions{min-height:0;overflow:auto;flex:1;overscroll-behavior:contain;color:#e8eef1;scrollbar-width:thin;padding:0 3px 0 2px}
+.atlasTotals{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid #a5dcf124;border-radius:9px;background:#0c171f88;padding:13px 0;row-gap:5px}
+.atlasTotals div{text-align:center;border-right:1px solid #9fc8df26}
+.atlasTotals div:last-child{border:0}
+.atlasTotals small,.atlasReportTitle small{color:#95a8b7;font-size:11px;font-weight:400}
+.atlasTotals b{font:600 19px/1.2 Consolas,monospace;color:#86ded1;display:block;margin-top:3px}
+.atlasTotals div:nth-child(2) b{color:#ffbe6a}
+.atlasReportTitle{justify-content:space-between;font-size:13px;font-weight:600;margin:22px 2px 9px}
+#atlasCauses>div{display:grid;grid-template-columns:66px 1fr 35px;align-items:center;height:30px;gap:8px;font-size:12px;color:#ccdae3}
+#atlasCauses i{height:4px;border-radius:2px;background:#7e99b12b;overflow:hidden}
+#atlasCauses em{display:block;height:100%;background:#eab67b;border-radius:2px;border:0;padding:0;margin:0}
+#atlasCauses b{text-align:right;font:600 13px Consolas,monospace;color:#e6e4dc}
+#atlasPanel #atlasLatest{display:flex;align-items:center;justify-content:space-between;padding:10px 9px;margin:18px 0 10px;width:100%;border-color:#8ef2dc3d;color:#9ce8d8;background:#68eac008}
+#atlasLatest:not(:disabled)::after{content:'定位 ↗'}
+#atlasNote{font-size:11.5px;line-height:1.74;color:#aebcca;margin:8px 1px}
+@media(max-height:700px),(max-width:760px){
+  .mapCaption button{font-size:12px;padding:4px 7px}
+  #atlasTools button{font-size:11px;padding:5px 6px}
+  .atlasLegend{gap:7px;font-size:10px}.atlasTotals{padding:9px 0}
+  .atlasReportTitle,#atlasPanel #atlasLatest{margin-top:11px}#atlasCauses>div{height:25px}
+}
+@media(max-width:545px){
+  .mapCaption{display:flex;padding:0 1px 4px}
+  .mapMain{grid-template-rows:minmax(0,1fr) 40%}
+  #atlasPanel #atlasTools{padding-bottom:3px}
+  .atlasLegend{min-height:29px}
+  .mapDetails{padding:7px 10px}
+  .mapFooter{padding-top:4px;margin-top:4px;min-height:27px}
+  #atlasSheet header{padding:0 11px}
+  .atlasLegend span{gap:3px}
+}

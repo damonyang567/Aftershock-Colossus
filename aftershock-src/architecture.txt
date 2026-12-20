@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "basedOnSpecVersion": 1103,
+  "updatedAt": "2026-12-14T00:38:11.284Z",
+  "summary": "Aftershock combines demolition, road and ship disasters, community maps, Zombies, First Impact and Miami. `walk.js`/`panel.js` handle player action and UI; `stage.js` coordinates simulation and rendering across shared solid, city, water and game systems.",
+  "scriptPaths": [],
+  "places": [
+    "space 1 - Shared world; `you.yml` starts players at Meridian. `stage.js` and selected workers build demolition, Riptide/Capsize, community, Zombies or Miami scenes."
+  ],
+  "roots": [
+    "`world.yml` orders tools; `world.config.yaml` owns metadata/store/trophies; `you.yml` gives visitor properties and Meridian start.",
+    "`walk.js` reads hands and writes movement/actions; `mover.js` handles footing/collision; `games/bindings.js` and `games/controls.js` own saved layouts, guards and rebinding.",
+    "`panel.js`, `games/quickHud.js`, `games/padHud.js`, `games/padMenu.js`, `games/loadout.js`, `games/headsetHud.js`, `first/hud.js`, `games/art.js` draw HUD, gear and tutorial UI.",
+    "`stage.js` owns city snapshots/buffers and worker lifecycle; `solver.js`, `solid/session.js`, `solid/solver.js`, `solid/packet.js` select, advance and exchange simulation state.",
+    "`solid/tools.js`, `solid/rocket.js`, `solid/chips.js`, `solid/airgap.js`, `launcher.js`, `armory.js`, `ordnance.js`, `suit.js`, `winch.js`, `vector.js` implement tools, weapons and gear.",
+    "`games/entry.js`, `games/assembly.js`, `games/lineup.js`, `games/home.js`, `games/community.js`, `games/communityGames.js`, `games/districtGame.js`, `odDirectory.js` resolve joins, choices and map directory.",
+    "`games/aftershock.js`, `games/capsize.js`, `games/traffic.js`, `games/rounds.js`, `games/contract.js`, `games/ownShot.js`, `games/vitals.js`, `games/ledger.js` handle match play, jobs and results.",
+    "`weather.js`, `sunMaps.js`, `look.js`, `eye.js`, `coverage.js`, `facade.js`, `grade.js`, `silver.js`, `miami/card.js`, `miami/map.js`, `miamiSea.js`, `miami/horizon.js`, `miami/interiors.js`, `miami/palms.js` build views and Miami."
+  ],
+  "shared": [
+    "`solid/tools.js` shares tracing/actions with `solid/rocket.js`, `solid/mechanics.js`, `solid/chips.js`, `solid/airgap.js`, `solid/cover.js` for ballistics, joints, fragments, cuts and cover packets.",
+    "`solid/deposits.js` withdraws/displaces bed material; `solid/cover.js` maintains pile heads, bank images, bed views/rays and history; `solid/solver.js` solves structural change.",
+    "`stage.js`, `solver.js`, `solid/session.js`, `solid/packet.js` share worker lifecycle, timeline snapshots and compact geometry; `games/lead.js` supplies spare-worker input; `seat.js` paces turns.",
+    "`audio.js` mixes tool, vehicle, city, weather and sea sound; `bursts.js` renders blast effects; `games/seaAudio.js`, `outbreak/movementAudio.js` feed audio.",
+    "`surfaces.js` supplies surface/shader data to `inlay.js`, `panes.js`, `solid/chips.js`; `air.js`, `reflection.js`, `optics.js` use atmosphere and visible surfaces.",
+    "`weather.js`, `sunMaps.js`, `illumination.js`, `indirect.js`, `silver.js`, `look.js`, `grade.js` share sun/light/view passes; `coverage.js` feeds `facade.js` paint sampling.",
+    "`miami/craft.js` supplies geometry to `miami/marina.js`, `miami/interiors.js`, `miami/furniture.js`; `bay.js`, `miamiSea.js` add coast, water and gull scenery.",
+    "`games/entry.js` publishes match state through `listing.js` (`schema`, `job`); `ticket.js` requests/holds a seat; `games/gate.js` sends anonymous counters to `gateCount.js`."
+  ],
+  "notableExports": [
+    "`stage.js`: schema/grid/canopy/poses/buffers/callbacks/step; `solid/session.js`: session; `solid/solver.js`: Solver; `solver.js`: worker coordination.",
+    "`walk.js`: schema/starts/step; `mover.js`: prepare/restart/aim/walk/clearance; `games/bindings.js`: layouts/guards/transitions; `games/controls.js`: controlPill/aimSpeed/hideControls/controlStep.",
+    "`games/entry.js`: lessonRoom/speedrunFor/zombieMap/zombieName/zombiesFor/sharedCity/gameFor/destination/speedrunDestination/modeFor/landing/matchID; `listing.js`, `ticket.js`: schema/job.",
+    "`games/quickHud.js`: tool hints; `games/loadout.js`: gear guide; `games/arsenal.js`: launcher catalogue; `games/gate.js`: revision 21/countGate/countVR; `games/channel.js`: silenceLimit/Receiver.",
+    "`weather.js`: light/night/step; `sunMaps.js`: sun/shadow; `coverage.js`: survey/lengthOf/cellCount; `look.js`: passes/shader; `eye.js`: lens/step; `grade.js`: shader.",
+    "`miami/card.js`: miamiID/card/tide; `miami/map.js`: map; `miami/horizon.js`: horizon; `miami/streets.js`: streets; `miami/marina.js`: marina; `miami/craft.js`: shared geometry.",
+    "`solid/tools.js`: trace/flight/act/armColumns/fieldStep/ignite/burn; `solid/rocket.js`: motor/thrust/barrel/ballistics; `solid/airgap.js`: Airgap; `solid/cover.js`: bed/bank helpers.",
+    "`games/capsize.js`: worker mode (id 5); `games/contract.js`: project/rigHint/contract UI; `first/hud.js`: pin/tutorialHud; `seat.js`: tracer/press/readStunt/reportTurn/received/agreed/visitors."
+  ],
+  "ownership": [
+    "`walk.js` writes player movement/aim/tool actions; `mover.js` owns collision/footing; `games/bindings.js`, `games/controls.js` own control layouts, guards, editor and aim-speed handling.",
+    "`panel.js`, `games/quickHud.js`, `games/padHud.js`, `games/padMenu.js`, `games/loadout.js`, `games/headsetHud.js`, `first/hud.js` draw HUD, touch/controller, gear, headset and tutorial guidance.",
+    "`stage.js` owns city snapshots/buffers; `solid/session.js` owns worker packets/timeline; `solid/solver.js` owns structural simulation; `solid/packet.js` encodes moving/static records.",
+    "`games/aftershock.js`, `games/districtGame.js`, `games/capsize.js`, `games/traffic.js`, `games/rounds.js`, `games/contract.js` own district/ship/road events, jobs and scoring; `games/ownShot.js` predicts local rockets.",
+    "`games/arsenal.js` owns launcher selection/entitlements; `armory.js` owns shop/finishes; `launcher.js`, `vector.js`, `winch.js`, `ordnance.js`, `suit.js` implement/draw gear; `games/art.js` supplies UI art.",
+    "`weather.js`, `sunMaps.js`, `look.js`, `eye.js`, `coverage.js`, `illumination.js`, `indirect.js`, `silver.js`, `grade.js`, `facade.js` own view/light/survey/paint passes.",
+    "`miami/map.js`, `miami/land.js`, `miami/beach.js`, `miami/horizon.js`, `miami/facades.js`, `miami/interiors.js`, `miami/palms.js` build parcels, structures and planting.",
+    "`audio.js` owns procedural sound; `bursts.js`, `fronds.js`, `air.js`, `miamiSea.js`, `reflection.js`, `surfaces.js`, `inlay.js`, `panes.js` draw effects, foliage, water, reflections and materials."
+  ],
+  "flows": [
+    "`you.yml` gives visitor.walk/suit/armory → `walk.js` reads hands and writes movement/actions → `stage.js` receives tools and returns snapshots to simulation/render consumers.",
+    "`stage.js` sends game/map requests → `solver.js` selects worker; `solid/session.js` advances shared timeline and transfers snapshots; `games/lead.js` supplies spare-worker inputs; `seat.js` supplies agreed ticks/visitors.",
+    "`solid/tools.js` uses `solid/rocket.js`, `solid/mechanics.js`, `solid/chips.js`, `solid/airgap.js` → solver/session; `games/ownShot.js` displays local prediction until replicated rocket arrives.",
+    "`games/channel.js` Receiver validates/records timely sender reports → `seat.js` reads silenceLimit and fences agreed turns during gaps; verified updates release available turns.",
+    "`games/entry.js` decodes destination/shared-city state → `games/assembly.js` presents choices and joins; `games/lineup.js` tracks seats; `games/home.js` launches maps; `games/community.js` supplies cards.",
+    "`games/community.js` defines map metadata → `games/communityGames.js` loads maps through `games/districtGame.js`; `games/aftershock.js` dispatches events; `games/rounds.js` credits results.",
+    "`games/traffic.js` updates patrols using solid vehicle/motion/joint helpers → `games/bindings.js` routes driving/seating; `games/rounds.js` receives score credit; `games/contract.js` shows job/rig hints.",
+    "`games/arsenal.js` checks entitlement/selection → `armory.js` equips launcher/finish; `games/loadout.js`, `games/quickHud.js`, `games/padMenu.js`, `panel.js` present gear and input.",
+    "`games/entry.js` calculates match listing/readiness and cost → `listing.js` preserves current match metadata against stale/loading writes; `ticket.js` seats visitors by map, cost, age and capacity.",
+    "`games/gate.js` reports revisioned anonymous counters → `gateCount.js`; `games/vitals.js` samples visit/rocket/simulation events → `games/ledger.js`; `visit.js` parameterizes reporting.",
+    "`games/headset.js` samples XR poses/controls/aim → `games/headsetHud.js` cues hands/recovery; `panel.js`, `games/assembly.js` present headset entry/control UI.",
+    "`sunMaps.js` casts sun; `weather.js` updates sky/air/light → `silver.js`, `illumination.js`; `coverage.js` surveys cells → `facade.js` samples paint and `grade.js` composites."
+  ],
+  "behaviorFamilies": [
+    "`solid/` structures, vehicles and debris vary by geometry, material, cuts, loads and damage; `solid/tools.js`/`solid/rocket.js` apply tools and ballistics while cover/deposit modules track beds.",
+    "`games/aftershock.js`, `games/districtGame.js`, `games/capsize.js`, `games/traffic.js`, `games/rounds.js` vary demolition/ship/road play by district, vehicle, seat and job; `games/ownShot.js` is display-only prediction.",
+    "`games/crewMotion.js`, `games/crewFabric.js`, `suit.js`, `ordnance.js` vary crew pose, fabric, weapons and equipment by player and state.",
+    "`seaway.js`, `miamiSea.js`, `miami/horizon.js`, `miami/beach.js`, `miami/land.js`, `riptide/` vary coast/water by shore, tide, wind and site; Miami adds pools, palms and traffic.",
+    "`miami/map.js`, `miami/streets.js`, `miami/interiors.js`, `miami/furniture.js`, `miami/palms.js`, `miami/traffic.js`, `miami/marina.js` vary South Beach by parcel, use, furnishings, planting, roads and yacht-club structures.",
+    "`fronds.js`, `miami/palms.js`, `outbreak/actors.js`, `bursts.js`, `air.js`, `sketchCoach.js` vary foliage, cast, blast/air effects and tutorial overlays by scene/camera.",
+    "`look.js`, `weather.js`, `sunMaps.js`, `coverage.js`, `facade.js`, `roofline.js`, `silver.js` vary city view/paint by sun, weather, surveyed faces and skyline; `miami/skyline.js` supplies bay elevations.",
+    "`games/entry.js`, `games/communityGames.js`, `games/community.js`, `games/assembly.js`, `games/home.js` vary entry and destination by invite, community map, mode and headset/controller state."
+  ],
+  "probableOrphans": [],
+  "migrationNotes": [
+    "Preserve `world.yml` tool order: stage before consumers; face/skin/cast passes before environment/gameplay; panel before Odyssey tools; laurel last.",
+    "Space 1 uses meters; `you.yml` starts at [1, 18.39, 0.03, 11.52]. Meridian is default; explicit map choices and invitations retain their destination.",
+    "`games/entry.js` prices late joins from live round progress; syncing/lagging demolition rounds are treated as heavy, readiness affects listing priority, and cost-band crossings refresh listings.",
+    "`listing.js` protects recent dated match rows from stale/loading updates and preserves measured cost across near-identical starts; `ticket.js` admits costly rounds near reset, with a single-player exception.",
+    "`games/gate.js` reporting revision is 21; keep its anonymous counter schema compatible with `gateCount.js`. `seat.js`/`games/channel.js` protect shared-turn pacing through sender gaps; worker packets must remain compatible."
+  ],
+  "basedOnManifest": "b1ca5140be9d99d95c2a6a97291730474d9e908a3aa77b0a52c79d5716b87bc1"
+}
