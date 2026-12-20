@@ -1,0 +1,4 @@
+# Keep the downloaded game byte-identical across platforms.
+* -text
+*.glb binary
+*.wav binary
