@@ -1,13 +1,14 @@
 @echo off
-setlocal
-title Aftershock Colossus - Local Server
-cd /d "%~dp0"
-set "NODE_EXE=node.exe"
-if exist "%ProgramFiles%\nodejs\node.exe" set "NODE_EXE=%ProgramFiles%\nodejs\node.exe"
-if exist "%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe" set "NODE_EXE=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe"
-"%NODE_EXE%" "%~dp0runtime\launch.mjs" %*
-if errorlevel 1 (
-  echo Server failed to start. Use Node 20 or newer.
+setlocal DisableDelayedExpansion
+if not exist "%~dp0Aftershock.exe" (
+  echo Missing Aftershock.exe. Please extract the entire game ZIP first.
   pause
+  exit /b 1
 )
-endlocal
+if /i "%~1"=="--server-only" goto server
+if /i "%~2"=="--server-only" goto server
+start "" "%~dp0Aftershock.exe" --meridian %*
+exit /b %errorlevel%
+:server
+"%~dp0Aftershock.exe" --meridian %*
+exit /b %errorlevel%

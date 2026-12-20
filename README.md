@@ -4,14 +4,18 @@
 
 在中山大学南校园、Meridian 或 Twin Spires 体验巨人变身。按 **I** 引爆冲击波，约 9 秒后可以控制巨人，再按 **G** 召唤 5 排共 50 名巨人。用 **Page Down** 看全队，或按 **C** 切到第一人称。
 
-## 下载和启动
+## Windows 10 / 11 免安装版
 
-1. 在 Windows 电脑上安装 [Node.js LTS](https://nodejs.org/en/download)。已安装近期 LTS 版可跳过。建议使用支持 WebGPU 的新版 Chrome 或 Edge，开启浏览器硬件加速。
-2. 点上方的 **下载完整游戏 ZIP**，也可以在本页点绿色 **Code → Download ZIP**。右键压缩包选 **全部解压**，打开解压后的 `Aftershock-Colossus-main` 文件夹。
-3. 双击 **`Play.bat`** 进入南校园。想玩 Meridian 就双击 **`Play Meridian.bat`**。保留打开的终端窗口，等画面加载完成后点一下游戏画面。
-4. 结束时关闭游戏标签页，在终端里按 **Ctrl+C** 停止服务。游戏文件已经随包附带，无需单独下载原版、安装 Git 或运行 npm install。
+1. [**下载完整游戏 ZIP**](https://github.com/damonyang567/Aftershock-Colossus/archive/refs/heads/main.zip)，或在本页选择 **Code → Download ZIP**。
+2. 右键 ZIP 选 **全部解压**，打开 `Aftershock-Colossus-main` 文件夹。请将启动器和两个游戏目录保留在一起。
+3. 双击 **`Aftershock.exe`**。浏览器会自动进入中山大学南校园。游玩时保留启动器窗口，可最小化。结束时关掉游戏标签页和启动器。
 
-**如果浏览器没有自动打开**，请复制启动窗口显示的本机网址到 Chrome 或 Edge。默认端口是 8736，被占用时可能使用 8737–8745。请从启动器进入游戏，直接双击 HTML 会导致资源无法加载。若出现 WebGPU 错误，请检查浏览器硬件加速和显卡驱动。
+**首次启动也能离线玩。** 包内已有启动器、地图、模型和配乐。无需安装 Node.js、Git 或其他游戏运行包。请使用支持 WebGPU 且开启硬件加速的新版 Chrome 或 Edge。
+
+- **其他入口**　`Play.bat` 同样进入南校园，`Play Meridian.bat` 进入 Meridian。它们使用同一个免安装启动器。
+- **没有自动打开网页**　点「打开游戏」，或点「复制网址」后粘贴到 Chrome 或 Edge。请使用启动器显示的实际网址，直接打开 HTML 无法加载全部资源。
+- **文件不全**　重新全部解压。只从 ZIP 内拖出单个 EXE 或批处理文件无法运行游戏。
+- **系统安全提示**　启动器由本仓库的[公开源码](launcher/README.md)编译，未使用商业代码签名证书。请从本仓库获取完整 ZIP，遵守电脑的安全策略。
 
 | 按键 | 操作 |
 | --- | --- |
@@ -28,9 +32,9 @@
 
 ## Quick start
 
-[Download the ZIP](https://github.com/damonyang567/Aftershock-Colossus/archive/refs/heads/main.zip), extract it, install [Node.js LTS](https://nodejs.org/en/download), then double-click **Play.bat** on Windows. Use Chrome or Edge with hardware acceleration and WebGPU. Keep the server window open. The game UI includes Chinese labels.
+[Download the complete ZIP](https://github.com/damonyang567/Aftershock-Colossus/archive/refs/heads/main.zip), extract all files and double-click **Aftershock.exe** on Windows 10 or 11. It opens the South Campus in a browser. The first launch works offline and needs no Node.js installation. Keep the launcher open or minimized while playing. Use a WebGPU-capable Chrome or Edge with hardware acceleration enabled.
 
-On other platforms with WebGPU support, start a local server from the extracted folder and open the URL it prints with `?map=103` appended for the South Campus.
+On other platforms with WebGPU support, the optional [Node.js LTS](https://nodejs.org/en/download) server remains available. From the extracted folder, run the following command and append `?map=103` to the URL it prints for the South Campus.
 
 ```sh
 node runtime/server.mjs
@@ -63,14 +67,15 @@ A fully offline WebGPU build of **Aftershock**, featuring all 6 maps, 13 demolit
 ## Folder Structure
 
 - **[`aftershock-src/`](./aftershock-src/)** — **Standalone Aftershock source code** (simulation workers, procedural maps, physics, WGSL shaders, audio, and Zombies mode), kept separate from the offline WebGPU harness.
-- **[`runtime/`](./runtime/)** — Custom offline WebGPU runtime, WGSL shader composer, `.glb` PBR car renderer, modular subsystems (`runtime/src/`), automated Node test suite (`runtime/test.mjs`), and local HTTP server (`runtime/server.mjs`).
+- **[`runtime/`](./runtime/)** — WebGPU rendering, gameplay, automated tests and the optional Node.js server.
+- **[`launcher/`](./launcher/)** — Windows launcher source, build instructions and file index generator. Windows players can use the included `Aftershock.exe` directly.
 
 ---
 
 ## Developer commands
 
-1. Double-click **[`Play Aftershock.bat`](./Play%20Aftershock.bat)** (or run `node runtime/server.mjs`, or `node runtime/server.mjs --lan` for Tailscale/LAN play).
-2. Open **http://127.0.0.1:8736/runtime/index.html** in Chrome or Edge (WebGPU enabled). If the launcher selected a different port, use the displayed URL.
+1. Windows players can start Meridian with [`Play Meridian.bat`](./Play%20Meridian.bat). Developers with Node.js can use `node runtime/server.mjs` from the game directory.
+2. Use the URL shown by the launcher. The default address for Meridian is **http://127.0.0.1:8736/runtime/index.html**. These examples assume port 8736.
    - Twin Spires sandbox with the giant: `http://127.0.0.1:8736/runtime/index.html?map=100`
    - Jump straight into Zombies mode on Meridian: `http://127.0.0.1:8736/runtime/index.html?map=2&zombies=1`
    - Load Miami directly: `http://127.0.0.1:8736/runtime/index.html?map=102`

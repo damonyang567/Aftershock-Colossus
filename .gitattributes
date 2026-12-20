@@ -2,3 +2,4 @@
 * -text
 *.glb binary
 *.wav binary
+*.exe binary
